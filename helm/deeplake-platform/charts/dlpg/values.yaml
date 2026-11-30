@@ -57,7 +57,7 @@ pool:
   image:
     registry: ""
     repository: activeloopai/pg-deeplake-stateless
-    tag: 18_4.7.4_b83e05c14dfbe3ae0e757a32000f25e61f0e520d
+    tag: 18_4.7.5_a369c290a9ee717869e9310f1bd992eb4281d15b
     pullPolicy: IfNotPresent
 
   # emptyDir by design: durability comes from object storage, not the pod.

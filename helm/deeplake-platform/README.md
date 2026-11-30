@@ -300,6 +300,21 @@ Operator from Key Vault / Secrets Manager.
 - **Users need first and last name.** Keycloak forces an "Update Account
   Information" step otherwise, which stalls the device flow. Self-registration
   collects both; users created through the admin API must set them too.
+- **Self-registration is on and emails are not verified by default.** With
+  `registrationAllowed: true` and `forceEmailVerified: true`, anyone who can
+  reach Keycloak can sign up with any unused email address, and a pending
+  invite is granted to the first account that signs in with the invited
+  address, up to organization admin. If Keycloak is reachable by people you do
+  not trust:
+  - set `global.keycloak.registrationAllowed: false` before the first install,
+    or restrict network access to Keycloak;
+  - or create the user in Keycloak before inviting them.
+
+  On an existing install turn it off by hand: admin console -> realm ->
+  Realm settings -> Login -> User registration. Realm import skips an existing
+  realm, so changing the value has no effect there. This does not remove
+  accounts that already registered: review users, members and pending invites.
+  With your own identity provider, apply the same rule there.
 - **Pool sizing needs review per customer.** Requests are 2Gi/0.5cpu but limits
   are 32Gi/8cpu, and the tail genuinely reaches it. Nodes must be able to
   schedule a pod at the limit.
