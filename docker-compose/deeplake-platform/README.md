@@ -440,6 +440,20 @@ Then open `https://app.$BASE_HOST`. Self-registration is enabled on the
 `deeplake` Keycloak realm, so the first user can sign up from the login page.
 To create users from the command line instead, see [Adding users](#adding-users).
 
+> **Security note.** Emails are not verified by default. Anyone who can reach
+> `https://kc.$BASE_HOST` can sign up with any unused email address, and a
+> pending invite is granted to the first account that signs in with the invited
+> address, up to organization admin. If the host is reachable by people you do
+> not trust:
+>
+> * turn self-registration off after you create the first user: admin console at
+>   `https://kc.$BASE_HOST/admin` -> realm `deeplake` -> Realm settings ->
+>   Login -> User registration; or restrict network access to the host;
+> * or create the user before inviting them, which is what `add-user --org` does.
+>
+> Turning it off does not remove accounts that already registered: review
+> users, members and pending invites.
+
 ## Commands
 
 | Command | Effect |
