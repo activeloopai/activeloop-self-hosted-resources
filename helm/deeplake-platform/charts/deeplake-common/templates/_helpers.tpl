@@ -11,12 +11,63 @@
 {{- printf "%s-%s" (include "deeplake.fullname" .ctx) .component | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "deeplake.labels" -}}
-helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{/* Common labels with an explicit version. Takes a dict of ctx / version. */}}
+{{- define "deeplake.labelsWithVersion" -}}
+helm.sh/chart: {{ printf "%s-%s" .ctx.Chart.Name .ctx.Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 app.kubernetes.io/name: deeplake
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
+app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+app.kubernetes.io/version: {{ .version | quote }}
+app.kubernetes.io/managed-by: {{ .ctx.Release.Service }}
+app.kubernetes.io/part-of: deeplake-platform
+{{- end -}}
+
+{{/* Labels for shared resources (Services, Ingress, RBAC, ...): the version is the chart appVersion. */}}
+{{- define "deeplake.labels" -}}
+{{- include "deeplake.labelsWithVersion" (dict "ctx" . "version" .Chart.AppVersion) -}}
+{{- end -}}
+
+{{/*
+Product version of a workload as a valid label value, taken from the image
+reference of its main container: the tag, or the first 12 hex of the digest
+when the reference has no tag. At most 63 chars of [A-Za-z0-9._-], starting and
+ending alphanumeric.
+*/}}
+{{- define "deeplake.imageVersion" -}}
+{{- $ref := toString . -}}
+{{- $digest := "" -}}
+{{- if contains "@" $ref -}}
+{{- $digest = splitList "@" $ref | last -}}
+{{- $ref = splitList "@" $ref | first -}}
+{{- end -}}
+{{- /* A colon before the last slash is a registry port, not a tag. */ -}}
+{{- $name := splitList "/" $ref | last -}}
+{{- $version := "latest" -}}
+{{- if contains ":" $name -}}
+{{- $version = splitList ":" $name | last -}}
+{{- else if $digest -}}
+{{- $version = splitList ":" $digest | last | trunc 12 -}}
+{{- end -}}
+{{- $version = regexReplaceAll "[^A-Za-z0-9._-]" $version "-" | trunc 63 -}}
+{{- regexReplaceAll "^[^A-Za-z0-9]+|[^A-Za-z0-9]+$" $version "" | default "unknown" -}}
+{{- end -}}
+
+{{/*
+Labels for a workload object (Deployment, Job): the common labels, with the
+version of the image it runs instead of the chart appVersion. Takes a dict of
+ctx / image, where image is the main container's full image reference.
+*/}}
+{{- define "deeplake.workloadLabels" -}}
+{{- include "deeplake.labelsWithVersion" (dict "ctx" .ctx "version" (include "deeplake.imageVersion" .image)) -}}
+{{- end -}}
+
+{{/*
+Extra labels for a workload's pod template, next to deeplake.selectorLabels
+(which must not change: selectors are immutable). No helm.sh/chart here, or
+every chart release would roll every pod.
+*/}}
+{{- define "deeplake.podLabels" -}}
+app.kubernetes.io/version: {{ include "deeplake.imageVersion" .image | quote }}
+app.kubernetes.io/managed-by: {{ .ctx.Release.Service }}
 app.kubernetes.io/part-of: deeplake-platform
 {{- end -}}
 

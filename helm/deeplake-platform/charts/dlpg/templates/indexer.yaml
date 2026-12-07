@@ -1,13 +1,14 @@
 {{- $v := .Values -}}
 {{- $g := .Values.global -}}
 {{- if $v.indexer.enabled }}
+{{- $image := include "deeplake.image" (dict "ctx" . "image" $v.pool.image) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "deeplake.componentName" (dict "ctx" . "component" "indexer") }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" . | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" . "image" $image) | nindent 4 }}
     app.kubernetes.io/component: indexer
 spec:
   replicas: {{ $v.indexer.replicaCount }}
@@ -20,6 +21,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "indexer") | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" . "image" $image) | nindent 8 }}
         {{- include "deeplake.workloadIdentityPodLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "deeplake.serviceAccountName" . }}
@@ -31,7 +33,7 @@ spec:
       initContainers:
         # Same as the pool: root-owned emptyDir, postgres needs uid 999.
         - name: prepare-pgdata
-          image: {{ include "deeplake.image" (dict "ctx" . "image" $v.pool.image) }}
+          image: {{ $image }}
           imagePullPolicy: {{ $v.pool.image.pullPolicy }}
           command:
             - bash
@@ -48,7 +50,7 @@ spec:
               mountPath: /var/lib/postgresql/data
       containers:
         - name: postgres
-          image: {{ include "deeplake.image" (dict "ctx" . "image" $v.pool.image) }}
+          image: {{ $image }}
           imagePullPolicy: {{ $v.pool.image.pullPolicy }}
           ports:
             - name: postgresql

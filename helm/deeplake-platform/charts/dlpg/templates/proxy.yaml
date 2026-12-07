@@ -1,5 +1,6 @@
 {{- $v := .Values -}}
 {{- $g := .Values.global -}}
+{{- $image := include "deeplake.image" (dict "ctx" . "image" $v.proxy.image) -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -53,7 +54,7 @@ metadata:
   name: {{ include "deeplake.componentName" (dict "ctx" . "component" "pg-proxy") }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" . | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" . "image" $image) | nindent 4 }}
     app.kubernetes.io/component: pg-proxy
 spec:
   replicas: {{ $v.proxy.replicaCount }}
@@ -64,6 +65,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "pg-proxy") | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" . "image" $image) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "deeplake.componentName" (dict "ctx" . "component" "pg-proxy") }}
       {{- include "deeplake.imagePullSecrets" . | nindent 6 }}
@@ -78,7 +80,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: pg-proxy
-          image: {{ include "deeplake.image" (dict "ctx" . "image" $v.proxy.image) }}
+          image: {{ $image }}
           imagePullPolicy: {{ $v.proxy.image.pullPolicy }}
           ports:
             - name: postgresql

@@ -317,8 +317,10 @@ refuses to render rather than let that fail at runtime.
 Images are pinned by the chart — the platform release sets them together,
 so you do not normally override them. Once a release pins a component by
 digest (`image.digest` and friends in the subchart values), the image is pulled
-by that digest and its tag is informational. The GitHub release for each chart
-version lists the set. If you mirror images into your own registry
+by that digest; the tag next to it is the version tag of the same build and
+is what the `app.kubernetes.io/version` label on the workload shows. The
+annotated git tag `deeplake-platform-<chart version>` lists the set. If you
+mirror images into your own registry
 (`global.imageRegistry`), copy them with digests intact
 (`skopeo copy --all --preserve-digests`), or clear the digests and pin tags.
 

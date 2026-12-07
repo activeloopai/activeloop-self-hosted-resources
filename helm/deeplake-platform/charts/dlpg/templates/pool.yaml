@@ -8,6 +8,7 @@
 {{- $tiers = append $tiers (dict "name" "pool-canary" "tier" "canary" "replicas" $v.pool.canary.replicaCount "tag" (default $v.pool.image.tag $v.pool.canary.tag) "digest" $canaryDigest) -}}
 {{- end -}}
 {{- range $t := $tiers }}
+{{- $image := include "deeplake.image" (dict "ctx" $ "image" (dict "registry" $v.pool.image.registry "repository" $v.pool.image.repository "tag" $t.tag "digest" $t.digest)) }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -15,7 +16,7 @@ metadata:
   name: {{ include "deeplake.componentName" (dict "ctx" $ "component" $t.name) }}
   namespace: {{ $.Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" $ | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" $ "image" $image) | nindent 4 }}
     app.kubernetes.io/component: {{ $t.name }}
 spec:
   {{- if ne $t.tier "stable" }}
@@ -36,6 +37,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" $ "component" $t.name) | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" $ "image" $image) | nindent 8 }}
         {{- include "deeplake.workloadIdentityPodLabels" $ | nindent 8 }}
         # pg-proxy discovers claimable pods by this label, across both tiers.
         deeplake-stateless: "true"
@@ -51,7 +53,7 @@ spec:
         # pgdata is a root-owned emptyDir; postgres needs uid 999 to own it.
         # fsGroup is not enough — it sets the group, postgres checks the owner.
         - name: prepare-pgdata
-          image: {{ include "deeplake.image" (dict "ctx" $ "image" (dict "registry" $v.pool.image.registry "repository" $v.pool.image.repository "tag" $t.tag "digest" $t.digest)) }}
+          image: {{ $image }}
           command:
             - bash
             - -c
@@ -83,7 +85,7 @@ spec:
             {{- end }}
       containers:
         - name: postgres
-          image: {{ include "deeplake.image" (dict "ctx" $ "image" (dict "registry" $v.pool.image.registry "repository" $v.pool.image.repository "tag" $t.tag "digest" $t.digest)) }}
+          image: {{ $image }}
           imagePullPolicy: {{ $v.pool.image.pullPolicy }}
           # Queries only; sync and indexing run in the indexer Deployment.
           command:

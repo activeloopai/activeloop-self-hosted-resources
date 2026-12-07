@@ -84,7 +84,7 @@ metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" . | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" . "image" .Values.global.openfga.bootstrap.image) | nindent 4 }}
   annotations:
     # post-install so OpenFGA exists when it runs (it may be in this release),
     # pre-upgrade so a new authorization model is in the store, and its id in
@@ -100,6 +100,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "fga-bootstrap") | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" . "image" .Values.global.openfga.bootstrap.image) | nindent 8 }}
     spec:
       restartPolicy: OnFailure
       serviceAccountName: {{ $name }}

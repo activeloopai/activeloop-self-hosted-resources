@@ -319,6 +319,16 @@ Operator from Key Vault / Secrets Manager.
   are 32Gi/8cpu, and the tail genuinely reaches it. Nodes must be able to
   schedule a pod at the limit.
 
+- **Workloads are labelled with the version they run.** Every Deployment and
+  Job, and its pod template, carries `app.kubernetes.io/version` taken from the
+  image tag of its main container (`server-v0.57.0-0e69433`, `26.7.0`, ...;
+  the first 12 hex of the digest when an image is referenced by digest only):
+  `kubectl get deploy,pods -L app.kubernetes.io/version`. Services, Ingress,
+  RBAC and other shared objects keep the chart `appVersion` there. Selectors
+  are unchanged. Pod templates gained labels, so **the first upgrade to a chart
+  version with this change rolls every pod once**, including the pg-deeplake
+  pool; after that a pod only rolls when its own image or config changes.
+
 The chart has no remote dependencies and renders with no network access.
 
 ## Releasing
@@ -328,8 +338,10 @@ Maintainers only. Releases are cut by the
 workflow, always from `main`. One run:
 
 1. For each selected app, resolves the digest its moving tag points at right
-   now and writes repository, tag and digest into the subchart `values.yaml`.
-   Which apps exist, their images and moving tags come from the
+   now, finds the version tag that carries the same digest, and writes
+   repository, version tag and digest into the subchart `values.yaml`. The
+   moving tag itself never reaches the chart. Which apps exist, their images,
+   moving tags and version-tag patterns come from the
    [release config](#release-config).
 2. Bumps `version` in `Chart.yaml` (`appVersion` is left alone) and the
    `--version` in the install snippets of this file and `docs/install.md`.
@@ -338,7 +350,8 @@ workflow, always from `main`. One run:
    `values-*.yaml` on top of it) and checks every pinned image renders by digest.
 5. Commits to `main` and tags `deeplake-platform-<version>` in one atomic push.
 6. Pushes the chart to `oci://quay.io/activeloopai/charts`. The component /
-   tag / digest table goes to the job summary and the annotated tag message.
+   moving tag / version tag / digest table goes to the job summary; the commit
+   and the annotated tag message list the same pins.
 
 ### Inputs
 
@@ -358,10 +371,21 @@ With no app selected the run is a version-bump-only release. An app that is
 not selected keeps whatever pin it already has.
 
 The digest is whatever the moving tag points at when the job runs, not when it
-was queued. The three `deeplake-api` tags are resolved one after another and
-nothing in the images identifies their build, so the workflow cannot verify
-they belong together: do not release while a `deeplake-api` image build is
-still publishing.
+was queued.
+
+The images carry no version labels, so the version is looked up in the
+registry: the workflow lists the repository's tags, keeps those matching the
+pin's `versionTagPattern`, and takes the one whose digest equals the moving
+tag's (newest first, in parallel; under a minute for all four apps). If no
+version tag has that digest the release fails: the build behind the moving tag
+must also be pushed under a version tag. If several do, the highest by version
+sort is used and the others are logged.
+
+The three `deeplake-api` tags are resolved one after another, and with
+`sameVersion: true` their versions must be identical. A release that runs
+while a `deeplake-api` build is still publishing its tags fails with "moving
+tags are from different builds" instead of shipping a mixed set; run it again
+once the build is done.
 
 Outputs (for callers): `version` (`0.1.5`) and `tag` (`deeplake-platform-0.1.5`).
 In a dry run they are the planned values; the tag does not exist.
@@ -383,15 +407,18 @@ apps:
     repository: activeloopai/deeplake-ui
     pins:                                    # one per image reference in the chart
       - tag: self-hosted                     # moving tag to resolve
+        # which tags are version tags; the capture group is the version
+        versionTagPattern: '^(v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+)$'
         values: charts/deeplake-ui/values.yaml   # relative to chart.path
         repositoryPath: .image.repository    # existing keys the workflow rewrites
         tagPath: .image.tag
         digestPath: .image.digest
 ```
 
-`deeplake-api` has three pins (server, worker, setup), each with its own tag
-and tag/digest keys; an optional `name` per pin labels its row in the job
-summary table.
+`deeplake-api` has three pins (server, worker, setup), each with its own tag,
+pattern and tag/digest keys, and `sameVersion: true` at app level: the version
+captured for the three pins must be the same. An optional `name` per pin
+labels its row in the job summary table.
 
 To change a moving tag or an image repository, edit this file; the next
 release that selects the app writes the new values into the chart. Rules the
@@ -406,6 +433,10 @@ workflow enforces on every run, whether or not an app is selected:
   registry for all images and the workflow logs in to one.
 - `values` must exist and the three paths must be existing scalar keys in it.
   The workflow rewrites keys in place and never adds them.
+- `versionTagPattern` is a bash extended regex, anchored with `^` and `$`, with
+  exactly one capture group, and must not match the moving tag. Keep
+  per-architecture tags (`server-amd64-v...`, `...-linux-amd64`) out of it:
+  they have a different digest and would only slow the lookup down.
 
 `docker-compose/` is not covered by this workflow or the config.
 

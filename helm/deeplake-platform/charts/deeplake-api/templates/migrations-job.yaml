@@ -1,13 +1,14 @@
 {{- $v := .Values -}}
 {{- $g := .Values.global -}}
 {{- if $v.migrations.enabled }}
+{{- $image := include "deeplake.image" (dict "ctx" . "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" $v.image.setupTag "digest" $v.image.setupDigest)) }}
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ include "deeplake.componentName" (dict "ctx" . "component" "migrate") }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" . | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" . "image" $image) | nindent 4 }}
     app.kubernetes.io/component: migrate
   annotations:
     # Bundled Postgres is a main-phase resource, so pre-install is too early.
@@ -20,6 +21,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "migrate") | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" . "image" $image) | nindent 8 }}
     spec:
       restartPolicy: Never
       # Deliberately not the workload-identity SA: this only runs DB migrations,
@@ -32,7 +34,7 @@ spec:
       {{- if $g.postgres.enabled }}
       initContainers:
         - name: wait-for-db
-          image: {{ include "deeplake.image" (dict "ctx" . "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" $v.image.setupTag "digest" $v.image.setupDigest)) }}
+          image: {{ $image }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
           command:
             - sh
@@ -52,7 +54,7 @@ spec:
       {{- end }}
       containers:
         - name: migrate
-          image: {{ include "deeplake.image" (dict "ctx" . "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" $v.image.setupTag "digest" $v.image.setupDigest)) }}
+          image: {{ $image }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
           env:
             {{- include "deeplake-api.env" . | nindent 12 }}

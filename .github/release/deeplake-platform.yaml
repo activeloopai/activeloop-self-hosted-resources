@@ -12,13 +12,24 @@
 # apps.<name>.registry    must equal global.imageRegistry in the chart's
 #                         values.yaml: the chart has one registry for all images
 # apps.<name>.repository  image repository, without registry or tag
+# apps.<name>.sameVersion optional, default false. true: the versions found for
+#                         all pins of the app must be identical, or the release
+#                         fails (the moving tags are from different builds).
 # apps.<name>.pins[]      one entry per image reference in the chart:
 #   name            label in the job summary table (optional, defaults to the app name)
 #   tag             moving tag whose current digest gets pinned
+#   versionTagPattern
+#                   bash extended regex, anchored with ^ and $, with exactly one
+#                   capture group. The workflow looks for the tag that matches
+#                   it AND has the digest of the moving tag: that tag is the
+#                   one written to the chart, and the capture group is the
+#                   version (compared across pins by sameVersion). It must not
+#                   match the moving tag or per-architecture tags. No match
+#                   fails the release.
 #   values          values file to edit, relative to chart.path
 #   repositoryPath  yq paths of existing scalars in that file. On release the
-#   tagPath         workflow writes repository, tag and digest to them.
-#   digestPath
+#   tagPath         workflow writes repository, version tag and digest to them.
+#   digestPath      The moving tag never reaches the chart.
 chart:
   path: helm/deeplake-platform
   ociRepository: quay.io/activeloopai/charts
@@ -30,32 +41,42 @@ apps:
     repository: activeloopai/deeplake-ui
     pins:
       - tag: self-hosted
+        # v0.44.6-1fd41024; not v0.44.6-1fd41024-linux-amd64
+        versionTagPattern: '^(v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+)$'
         values: charts/deeplake-ui/values.yaml
         repositoryPath: .image.repository
         tagPath: .image.tag
         digestPath: .image.digest
 
-  # One build publishes three tags, one per binary. They must be released
-  # together; nothing in the images lets the workflow verify that they match.
+  # One build publishes three tags, one per binary, and they must be released
+  # together. sameVersion enforces it: server-, worker- and setup-self-hosted
+  # have to resolve to the same vX.Y.Z-<sha>.
   deeplake-api:
     input: update-deeplake-api
     registry: quay.io
     repository: activeloopai/deeplake-api
+    sameVersion: true
     pins:
       - name: deeplake-api server
         tag: server-self-hosted
+        # server-v0.57.0-0e69433; not server-amd64-v..., not server-v0.57.0
+        versionTagPattern: '^server-(v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+)$'
         values: charts/deeplake-api/values.yaml
         repositoryPath: .image.repository
         tagPath: .image.serverTag
         digestPath: .image.serverDigest
       - name: deeplake-api worker
         tag: worker-self-hosted
+        # worker-v0.57.0-0e69433; not worker-amd64-v..., not worker-v0.57.0
+        versionTagPattern: '^worker-(v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+)$'
         values: charts/deeplake-api/values.yaml
         repositoryPath: .image.repository
         tagPath: .image.workerTag
         digestPath: .image.workerDigest
       - name: deeplake-api setup
         tag: setup-self-hosted
+        # setup-v0.57.0-0e69433; not setup-amd64-v..., not setup-v0.57.0
+        versionTagPattern: '^setup-(v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+)$'
         values: charts/deeplake-api/values.yaml
         repositoryPath: .image.repository
         tagPath: .image.setupTag
@@ -67,6 +88,8 @@ apps:
     repository: activeloopai/pg-proxy
     pins:
       - tag: latest
+        # Full git SHA of the build.
+        versionTagPattern: '^([0-9a-f]{40})$'
         values: charts/dlpg/values.yaml
         repositoryPath: .proxy.image.repository
         tagPath: .proxy.image.tag
@@ -79,6 +102,8 @@ apps:
     pins:
       # Quoted: an unquoted 18 is a number.
       - tag: "18"
+        # 18_4.7.5_<git sha>: postgres major, pg_deeplake version, build.
+        versionTagPattern: '^18_([0-9]+\.[0-9]+\.[0-9]+_[0-9a-f]{40})$'
         values: charts/dlpg/values.yaml
         repositoryPath: .pool.image.repository
         tagPath: .pool.image.tag

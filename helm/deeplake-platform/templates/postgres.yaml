@@ -38,7 +38,7 @@ metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" . | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" . "image" .Values.postgres.image) | nindent 4 }}
     app.kubernetes.io/component: postgres
 spec:
   replicas: 1
@@ -51,6 +51,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "postgres") | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" . "image" .Values.postgres.image) | nindent 8 }}
     spec:
       securityContext:
         fsGroup: 999
