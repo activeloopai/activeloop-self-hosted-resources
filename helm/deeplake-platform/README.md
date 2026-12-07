@@ -319,4 +319,247 @@ Operator from Key Vault / Secrets Manager.
   are 32Gi/8cpu, and the tail genuinely reaches it. Nodes must be able to
   schedule a pod at the limit.
 
+- **Workloads are labelled with the version they run.** Every Deployment and
+  Job, and its pod template, carries `app.kubernetes.io/version` taken from the
+  image tag of its main container (`server-v0.57.0-0e69433`, `26.7.0`, ...;
+  the first 12 hex of the digest when an image is referenced by digest only):
+  `kubectl get deploy,pods -L app.kubernetes.io/version`. Services, Ingress,
+  ServiceAccounts, RBAC, ConfigMaps and other shared objects carry the platform
+  chart version instead (`global.chartVersion`, kept equal to `Chart.yaml` by
+  the release workflow), in the subcharts too. Selectors are unchanged. Pod
+  templates gained labels, so **the first upgrade to a chart version with this
+  change rolls every pod once**, including the pg-deeplake pool; after that a
+  pod only rolls when its own image or config changes.
+
 The chart has no remote dependencies and renders with no network access.
+
+## Releasing
+
+Maintainers only. Releases are cut by the
+[`release-deeplake-platform`](../../.github/workflows/release-deeplake-platform.yaml)
+workflow, always from `main`. One run:
+
+1. For each selected app, resolves the digest its moving tag points at right
+   now, finds the version tag that carries the same digest, and writes
+   repository, version tag and digest into the subchart `values.yaml`. The
+   moving tag itself never reaches the chart. Which apps exist, their images,
+   moving tags and version-tag patterns come from the
+   [release config](#release-config).
+2. Bumps `version` in `Chart.yaml` and `global.chartVersion` in `values.yaml`
+   (`appVersion` is left alone), and the
+   `--version` in the install snippets of this file and `docs/install.md`.
+3. Fails if that chart version already exists on quay.io or as a git tag.
+4. Lints and renders the chart (`test/example-values.yaml`, plus each
+   `values-*.yaml` on top of it) and checks every pinned image renders by digest.
+5. Commits to `main` and tags `deeplake-platform-<version>` in one atomic push.
+6. Pushes the chart to `oci://quay.io/activeloopai/charts`. The component /
+   moving tag / version tag / digest table goes to the job summary; the commit
+   and the annotated tag message list the same pins.
+
+### Inputs
+
+| Input | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `version-upgrade` | `major` \| `minor` \| `patch` | `patch` | Which part of the chart version to bump. |
+| `update-deeplake-ui` | boolean | `false` | Pin `activeloopai/deeplake-ui` to the digest of `self-hosted`. |
+| `update-deeplake-api` | boolean | `false` | Pin `activeloopai/deeplake-api` to the digests of `server-self-hosted`, `worker-self-hosted` and `setup-self-hosted`. |
+| `update-pg-proxy` | boolean | `false` | Pin `activeloopai/pg-proxy` to the digest of `latest`. |
+| `update-pg-deeplake` | boolean | `false` | Pin `activeloopai/pg-deeplake-stateless` to the digest of `18`. |
+| `dry-run` | boolean | `false` | Stop after packaging: nothing is committed, tagged, pushed or released. See [Dry run](#dry-run). |
+
+The images and tags in this table are the current contents of the release
+config; the config is authoritative.
+
+With no app selected the run is a version-bump-only release. An app that is
+not selected keeps whatever pin it already has.
+
+The digest is whatever the moving tag points at when the job runs, not when it
+was queued.
+
+The images carry no version labels, so the version is looked up in the
+registry: the workflow lists the repository's tags, keeps those matching the
+pin's `versionTagPattern`, and takes the one whose digest equals the moving
+tag's (newest first, in parallel; under a minute for all four apps). If no
+version tag has that digest the release fails: the build behind the moving tag
+must also be pushed under a version tag. If several do, the highest by version
+sort is used and the others are logged.
+
+The three `deeplake-api` tags are resolved one after another, and with
+`sameVersion: true` their versions must be identical. A release that runs
+while a `deeplake-api` build is still publishing its tags fails with "moving
+tags are from different builds" instead of shipping a mixed set; run it again
+once the build is done.
+
+Outputs (for callers): `version` (`0.1.5`) and `tag` (`deeplake-platform-0.1.5`).
+In a dry run they are the planned values; the tag does not exist.
+
+### Release config
+
+[`.github/release/deeplake-platform.yaml`](../../.github/release/deeplake-platform.yaml)
+is the source of truth for what the workflow releases. It sits outside the
+chart directory, so it is not packaged.
+
+```yaml
+chart:
+  path: helm/deeplake-platform               # chart directory
+  ociRepository: quay.io/activeloopai/charts # where the chart is pushed
+apps:
+  deeplake-ui:
+    input: update-deeplake-ui                # workflow input that selects the app
+    registry: quay.io
+    repository: activeloopai/deeplake-ui
+    pins:                                    # one per image reference in the chart
+      - tag: self-hosted                     # moving tag to resolve
+        # which tags are version tags; the capture group is the version
+        versionTagPattern: '^(v[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]+)$'
+        values: charts/deeplake-ui/values.yaml   # relative to chart.path
+        repositoryPath: .image.repository    # existing keys the workflow rewrites
+        tagPath: .image.tag
+        digestPath: .image.digest
+```
+
+`deeplake-api` has three pins (server, worker, setup), each with its own tag,
+pattern and tag/digest keys, and `sameVersion: true` at app level: the version
+captured for the three pins must be the same. An optional `name` per pin
+labels its row in the job summary table.
+
+To change a moving tag or an image repository, edit this file; the next
+release that selects the app writes the new values into the chart. Rules the
+workflow enforces on every run, whether or not an app is selected:
+
+- Every workflow input is claimed by exactly one app, and an app cannot name
+  an input the workflow does not have. Inputs are static, so a new app also
+  needs a new input in the workflow file (both triggers) and in its
+  `Load release config` step.
+- `registry` must equal `global.imageRegistry` in the chart's `values.yaml`,
+  and that must be the registry of `chart.ociRepository`. The chart has one
+  registry for all images and the workflow logs in to one.
+- `values` must exist and the three paths must be existing scalar keys in it.
+  The workflow rewrites keys in place and never adds them.
+- `versionTagPattern` is a bash extended regex, anchored with `^` and `$`, with
+  exactly one capture group, and must not match the moving tag. Keep
+  per-architecture tags (`server-amd64-v...`, `...-linux-amd64`) out of it:
+  they have a different digest and would only slow the lookup down.
+
+`docker-compose/` is not covered by this workflow or the config.
+
+### Dry run
+
+Set `dry-run` to run everything up to and including `helm package` — config
+validation, the "already released" check, digest resolution, file edits, lint
+and render — and then stop. Nothing is committed, tagged or pushed to
+quay.io. The job summary is headed "DRY RUN" and shows the planned version,
+the image pin table and the chart diff; the packaged chart and the diff are
+attached to the run as an artifact (kept 7 days).
+
+A dry run needs the same secrets as a release, because it pulls manifests from
+quay.io and checks out with the GitHub App token.
+
+A manual dry run may be started from any branch, and then tests that branch:
+its workflow file, release config and chart. Use this to try a change to any
+of them from a pull request:
+
+```bash
+gh workflow run release-deeplake-platform.yaml \
+  --repo activeloopai/activeloop-self-hosted-resources --ref my-branch \
+  -f dry-run=true -f update-deeplake-ui=true
+```
+
+GitHub only offers `workflow_dispatch` for workflows that exist on the default
+branch, so this works once the workflow is on `main`. Real releases are refused
+from any ref but `main`. Called from another repository, a dry run always uses
+`main`.
+
+### Run manually
+
+Actions -> "Release deeplake-platform chart" -> Run workflow (branch `main`), or:
+
+```bash
+gh workflow run release-deeplake-platform.yaml \
+  --repo activeloopai/activeloop-self-hosted-resources --ref main \
+  -f version-upgrade=patch -f update-deeplake-api=true
+```
+
+### Call from another repository
+
+```yaml
+jobs:
+  build:
+    # ... builds and pushes deeplake-ui:self-hosted ...
+
+  release-chart:
+    needs: build
+    uses: activeloopai/activeloop-self-hosted-resources/.github/workflows/release-deeplake-platform.yaml@main
+    with:
+      version-upgrade: patch
+      update-deeplake-ui: true
+      # Optional. Empty or omitted: the CICD_APP_CLIENT_ID variable is used.
+      # app-client-id: ${{ vars.CICD_APP_CLIENT_ID }}
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+      CICD_APP_PRIVATE_KEY: ${{ secrets.CICD_APP_PRIVATE_KEY }}
+```
+
+Pass the two secrets explicitly instead of `secrets: inherit`. `inherit` hands
+this workflow every secret the calling repository can read; it needs two.
+
+The calling job needs no extra `permissions:`; the default read-only
+`GITHUB_TOKEN` is enough, because it is never used to write.
+
+`CICD_APP_PRIVATE_KEY` is mandatory. In a called workflow `GITHUB_TOKEN`
+belongs to the calling repository and cannot push to this one, so the workflow
+mints a GitHub App installation token, scoped to this repository and to
+`contents: write`, and checks out, commits and pushes with it.
+
+The App's client ID is read from the `CICD_APP_CLIENT_ID` variable. A called
+workflow may resolve `vars` in the calling repository's context, so do not
+rely on a value set only on this repository: make it an organization variable
+visible to the caller, or pass `app-client-id` explicitly. The input wins when
+both are set.
+
+Runs are queued per calling repository only. Two repositories releasing at the
+same moment are not serialized: the slower one fails at the push (step 5,
+nothing published yet) and has to be re-run.
+
+### Required secrets and variables
+
+| Name | Kind | Used for | Needed |
+| --- | --- | --- | --- |
+| `OP_SERVICE_ACCOUNT_TOKEN` | secret | 1Password service account that can read `op://GitHub Actions/registry-creds/quay/QUAY_USERNAME` and `.../QUAY_PASSWORD`. That quay.io account must be able to pull the four component images and push `activeloopai/charts/deeplake-platform`. | Always |
+| `CICD_APP_PRIVATE_KEY` | secret | Private key of the CI/CD GitHub App. Its installation token checks out, commits, and pushes `main` and the tag. | Always, manual and dry runs included. There is no `GITHUB_TOKEN` fallback. |
+| `CICD_APP_CLIENT_ID` | variable | Client ID of the same App (not a secret). | Always, unless a caller passes the `app-client-id` input. |
+
+The two secrets and the variable must be visible to this repository (for
+manual runs) and to every calling repository.
+
+The GitHub App must be installed on this repository with the Repository
+permission **Contents: read & write**. The workflow asks for a token limited to
+this repository and to that permission, so other repositories or permissions
+the App has are not exposed to the job. Commits are authored and pushed as the
+App's bot user, `<app-slug>[bot]`.
+
+If `main` becomes a protected branch (or gets a ruleset), add the App to the
+bypass list, or the release push is rejected.
+
+### Recovering a partial release
+
+Everything up to the push in step 5 is local, so a failure before it publishes
+nothing: fix the cause and run again.
+
+After that push, the commit and tag are on `main`. If the chart push then
+fails, do **not** re-run the workflow — it would cut the
+next version. Finish the release from the tag instead, with the same Helm
+major version the workflow pins (`HELM_VERSION`):
+
+```bash
+TAG=deeplake-platform-0.1.5   # the tag from the failed run
+
+git fetch origin --tags && git checkout "$TAG"
+helm registry login quay.io
+helm package helm/deeplake-platform --destination /tmp/chart
+helm push "/tmp/chart/$TAG.tgz" oci://quay.io/activeloopai/charts
+```
+
+`helm push` of an existing version overwrites the tag on quay.io, so check
+first that it is really missing
+(`skopeo list-tags docker://quay.io/activeloopai/charts/deeplake-platform`).

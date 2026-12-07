@@ -16,7 +16,7 @@ metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" . | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" . "image" $v.image) | nindent 4 }}
     app.kubernetes.io/component: openfga
 spec:
   replicas: {{ $v.replicas }}
@@ -27,6 +27,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "openfga") | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" . "image" $v.image) | nindent 8 }}
     spec:
       {{- include "deeplake.imagePullSecrets" . | nindent 6 }}
       initContainers:

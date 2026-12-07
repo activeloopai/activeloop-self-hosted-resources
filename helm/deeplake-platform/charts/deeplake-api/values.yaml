@@ -10,6 +10,13 @@ image:
   serverTag: server-v0.57.0-dd29401
   workerTag: worker-v0.57.0-dd29401
   setupTag: setup-v0.57.0-dd29401
+  # Per-binary digests (sha256:...), set by the chart release workflow. When a
+  # digest is set the image is pulled by digest and the matching tag above is
+  # informational only. Air-gapped mirrors must preserve digests
+  # (`skopeo copy --all --preserve-digests`), or clear these and pin tags.
+  serverDigest: ""
+  workerDigest: ""
+  setupDigest: ""
 
 server:
   replicaCount: 2

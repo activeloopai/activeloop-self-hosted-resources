@@ -1,13 +1,14 @@
 {{- $v := .Values -}}
 {{- $g := .Values.global -}}
 {{- $scheme := ternary "https" "http" $g.ingress.tls.enabled -}}
+{{- $image := include "deeplake.image" (dict "ctx" . "image" $v.image) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "deeplake.componentName" (dict "ctx" . "component" "ui") }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" . | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" . "image" $image) | nindent 4 }}
     app.kubernetes.io/component: ui
 spec:
   {{- if not $v.autoscaling.enabled }}
@@ -20,6 +21,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "ui") | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" . "image" $image) | nindent 8 }}
       {{- with $v.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
@@ -33,7 +35,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: ui
-          image: {{ include "deeplake.image" (dict "ctx" . "image" $v.image) }}
+          image: {{ $image }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
           ports:
             - name: http

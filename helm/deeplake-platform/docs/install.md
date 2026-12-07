@@ -314,9 +314,19 @@ is required and does **not** default to the bundled service, and `sslMode`
 defaults to `require`, which the bundled Postgres does not offer — the chart
 refuses to render rather than let that fail at runtime.
 
-Image tags are pinned by the chart — the platform release sets them together,
-so you do not normally override them. `test/example-values.yaml` shows the
-current set.
+Images are pinned by the chart — the platform release sets them together,
+so you do not normally override them. Once a release pins a component by
+digest (`image.digest` and friends in the subchart values), the image is pulled
+by that digest; the tag next to it is the version tag of the same build and
+is what the `app.kubernetes.io/version` label on the workload shows. The
+annotated git tag `deeplake-platform-<chart version>` lists the set. If you
+mirror images into your own registry
+(`global.imageRegistry`), copy them with digests intact
+(`skopeo copy --all --preserve-digests`), or clear the digests and pin tags.
+
+If you override an image tag, also set the matching digest to `""` in the same
+values file (`image.digest`, `image.serverDigest`, ...). Otherwise the digest
+wins silently and your tag override does nothing.
 
 ## 6. Install
 
@@ -327,9 +337,9 @@ helm install $RELEASE oci://quay.io/activeloopai/charts/deeplake-platform \
 ```
 
 `values-azure.yaml` ships inside the chart. To use it as a file, pull the chart
-first (`helm pull oci://quay.io/activeloopai/charts/deeplake-platform --version
-0.1.4 --untar`) and install from the extracted directory, or set the same keys
-in your own values file.
+first (`helm pull oci://quay.io/activeloopai/charts/deeplake-platform
+--version 0.1.4 --untar`) and install from the extracted directory, or set the
+same keys in your own values file.
 
 Order is handled for you: with the bundled Postgres the migration Job becomes a
 post-install hook and waits for the database; with an external database it stays

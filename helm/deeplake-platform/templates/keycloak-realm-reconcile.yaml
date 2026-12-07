@@ -27,7 +27,7 @@ metadata:
   name: {{ $name }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "deeplake.labels" . | nindent 4 }}
+    {{- include "deeplake.workloadLabels" (dict "ctx" . "image" .Values.keycloak.image) | nindent 4 }}
     app.kubernetes.io/component: keycloak-reconcile
   annotations:
     # post-*: Keycloak is part of this release, so it must exist first. On an
@@ -44,6 +44,7 @@ spec:
     metadata:
       labels:
         {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "keycloak-reconcile") | nindent 8 }}
+        {{- include "deeplake.podLabels" (dict "ctx" . "image" .Values.keycloak.image) | nindent 8 }}
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false

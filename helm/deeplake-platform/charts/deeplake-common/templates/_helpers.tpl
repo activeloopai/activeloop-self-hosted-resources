@@ -11,12 +11,69 @@
 {{- printf "%s-%s" (include "deeplake.fullname" .ctx) .component | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "deeplake.labels" -}}
-helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{/* Common labels with an explicit version. Takes a dict of ctx / version. */}}
+{{- define "deeplake.labelsWithVersion" -}}
+helm.sh/chart: {{ printf "%s-%s" .ctx.Chart.Name .ctx.Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 app.kubernetes.io/name: deeplake
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
+app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+app.kubernetes.io/version: {{ .version | quote }}
+app.kubernetes.io/managed-by: {{ .ctx.Release.Service }}
+app.kubernetes.io/part-of: deeplake-platform
+{{- end -}}
+
+{{/*
+Labels for shared resources (Services, Ingress, RBAC, ConfigMaps, ...): the
+version is the version of the chart that renders the object, as a valid label
+value. Workloads use deeplake.workloadLabels instead.
+*/}}
+{{- define "deeplake.labels" -}}
+{{- $version := .Values.global.chartVersion | default .Chart.Version | toString | replace "+" "_" | trunc 63 -}}
+{{- $version = regexReplaceAll "^[^A-Za-z0-9]+|[^A-Za-z0-9]+$" (regexReplaceAll "[^A-Za-z0-9._-]" $version "-") "" -}}
+{{- include "deeplake.labelsWithVersion" (dict "ctx" . "version" $version) -}}
+{{- end -}}
+
+{{/*
+Product version of a workload as a valid label value, taken from the image
+reference of its main container: the tag, or the first 12 hex of the digest
+when the reference has no tag. At most 63 chars of [A-Za-z0-9._-], starting and
+ending alphanumeric.
+*/}}
+{{- define "deeplake.imageVersion" -}}
+{{- $ref := toString . -}}
+{{- $digest := "" -}}
+{{- if contains "@" $ref -}}
+{{- $digest = splitList "@" $ref | last -}}
+{{- $ref = splitList "@" $ref | first -}}
+{{- end -}}
+{{- /* A colon before the last slash is a registry port, not a tag. */ -}}
+{{- $name := splitList "/" $ref | last -}}
+{{- $version := "latest" -}}
+{{- if contains ":" $name -}}
+{{- $version = splitList ":" $name | last -}}
+{{- else if $digest -}}
+{{- $version = splitList ":" $digest | last | trunc 12 -}}
+{{- end -}}
+{{- $version = regexReplaceAll "[^A-Za-z0-9._-]" $version "-" | trunc 63 -}}
+{{- regexReplaceAll "^[^A-Za-z0-9]+|[^A-Za-z0-9]+$" $version "" | default "unknown" -}}
+{{- end -}}
+
+{{/*
+Labels for a workload object (Deployment, Job): the common labels, with the
+version of the image it runs instead of the chart appVersion. Takes a dict of
+ctx / image, where image is the main container's full image reference.
+*/}}
+{{- define "deeplake.workloadLabels" -}}
+{{- include "deeplake.labelsWithVersion" (dict "ctx" .ctx "version" (include "deeplake.imageVersion" .image)) -}}
+{{- end -}}
+
+{{/*
+Extra labels for a workload's pod template, next to deeplake.selectorLabels
+(which must not change: selectors are immutable). No helm.sh/chart here, or
+every chart release would roll every pod.
+*/}}
+{{- define "deeplake.podLabels" -}}
+app.kubernetes.io/version: {{ include "deeplake.imageVersion" .image | quote }}
+app.kubernetes.io/managed-by: {{ .ctx.Release.Service }}
 app.kubernetes.io/part-of: deeplake-platform
 {{- end -}}
 
@@ -26,12 +83,31 @@ app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 
+{{/*
+Image reference from a dict of registry / repository / tag / digest.
+  no digest:     [registry/]repository:tag   (tag defaults to the chart appVersion)
+  digest + tag:  [registry/]repository:tag@digest
+  digest only:   [registry/]repository@digest
+With a digest the runtime pulls by digest; the tag is informational only.
+*/}}
 {{- define "deeplake.image" -}}
 {{- $registry := .image.registry | default .ctx.Values.global.imageRegistry -}}
+{{- $repository := .image.repository -}}
 {{- if $registry -}}
-{{- printf "%s/%s:%s" $registry .image.repository (.image.tag | default .ctx.Chart.AppVersion) -}}
+{{- $repository = printf "%s/%s" $registry .image.repository -}}
+{{- end -}}
+{{- $digest := .image.digest | default "" -}}
+{{- if $digest -}}
+{{- if not (regexMatch "^[a-z0-9]+:[a-f0-9]{32,}$" $digest) -}}
+{{- fail (printf "image digest for %s must look like sha256:<hex>, got %q" $repository $digest) -}}
+{{- end -}}
+{{- if .image.tag -}}
+{{- printf "%s:%s@%s" $repository .image.tag $digest -}}
 {{- else -}}
-{{- printf "%s:%s" .image.repository (.image.tag | default .ctx.Chart.AppVersion) -}}
+{{- printf "%s@%s" $repository $digest -}}
+{{- end -}}
+{{- else -}}
+{{- printf "%s:%s" $repository (.image.tag | default .ctx.Chart.AppVersion) -}}
 {{- end -}}
 {{- end -}}
 
