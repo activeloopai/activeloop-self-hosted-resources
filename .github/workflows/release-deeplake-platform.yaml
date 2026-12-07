@@ -18,11 +18,17 @@
 #                             op://GitHub Actions/registry-creds/quay/*. That
 #                             quay account needs pull on the component images
 #                             and push on activeloopai/charts/deeplake-platform.
-#   ORG_GH_BOT_PAT            contents:write on this repository. Required for
-#                             every run, manual ones included: it is the only
-#                             identity that checks out, pushes and releases.
+#   CICD_APP_PRIVATE_KEY      Private key of the CI/CD GitHub App. The App must
+#                             be installed on this repository with Repository
+#                             permission Contents: read & write. Its
+#                             installation token is the only identity that
+#                             checks out, commits and pushes, in every run.
 #                             github.token is never used to write (under
 #                             workflow_call it belongs to the CALLER anyway).
+#
+# Variables:
+#   CICD_APP_CLIENT_ID        Client ID of that App (not a secret). Callers can
+#                             pass it as the `app-client-id` input instead.
 name: Release deeplake-platform chart
 
 run-name: Release deeplake-platform (${{ inputs.version-upgrade }})${{ inputs.dry-run && ' (dry run)' || '' }}
@@ -82,12 +88,19 @@ on:
         description: Stop after packaging. No commit, tag or chart push
         type: boolean
         default: false
+      # A called workflow may resolve `vars` in the caller's context, so the
+      # variable is not guaranteed to be the one set on this repository. This
+      # input is the explicit override; empty falls back to the variable.
+      app-client-id:
+        description: Client ID of the CI/CD GitHub App. Empty uses the CICD_APP_CLIENT_ID variable
+        type: string
+        default: ""
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN:
         description: 1Password service account token (quay.io credentials)
         required: true
-      ORG_GH_BOT_PAT:
-        description: Token with contents:write on activeloopai/activeloop-self-hosted-resources
+      CICD_APP_PRIVATE_KEY:
+        description: Private key of the CI/CD GitHub App (Contents read & write on activeloopai/activeloop-self-hosted-resources)
         required: true
     outputs:
       version:
@@ -105,8 +118,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # github.token is not used for any write: every write to this repository
-    # goes through ORG_GH_BOT_PAT. Keeping this at read means a calling
-    # repository needs no elevated permissions on its own token.
+    # goes through the GitHub App installation token minted below. Keeping
+    # this at read means a calling repository needs no elevated permissions
+    # on its own token.
     permissions:
       contents: read
     # Serializes runs that share a caller repository only: under workflow_call
@@ -121,6 +135,10 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
     env:
+      # The same repository three ways: the App token action wants owner and
+      # name apart, everything else wants owner/name.
+      TARGET_OWNER: activeloopai
+      TARGET_REPO_NAME: activeloop-self-hosted-resources
       TARGET_REPO: activeloopai/activeloop-self-hosted-resources
       TARGET_BRANCH: main
       WORKFLOW_FILE: .github/workflows/release-deeplake-platform.yaml
@@ -142,19 +160,38 @@ jobs:
         env:
           VERSION_UPGRADE: ${{ inputs.version-upgrade }}
           DRY_RUN: ${{ inputs.dry-run }}
-          HAS_BOT_PAT: ${{ secrets.ORG_GH_BOT_PAT != '' }}
+          # Not a secret. workflow_dispatch has no such input, so it is empty there.
+          APP_CLIENT_ID_INPUT: ${{ inputs.app-client-id }}
+          APP_CLIENT_ID_VAR: ${{ vars.CICD_APP_CLIENT_ID }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.CICD_APP_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
           case "$VERSION_UPGRADE" in
             major|minor|patch) ;;
             *) echo "::error::version-upgrade must be major, minor or patch; got '${VERSION_UPGRADE}'"; exit 1 ;;
           esac
-          # Required for every run, dry runs included (it does the checkout);
-          # there is no github.token fallback.
-          if [[ "$HAS_BOT_PAT" != "true" ]]; then
-            echo "::error::ORG_GH_BOT_PAT is empty in ${GITHUB_REPOSITORY}: it must be visible to this repository and passed by callers (contents:write on ${TARGET_REPO})."
+          # The GitHub App is required for every run, dry runs included (its
+          # token does the checkout); there is no github.token fallback.
+          client_id="$APP_CLIENT_ID_INPUT"
+          client_id_source="the app-client-id input"
+          if [[ -z "$client_id" ]]; then
+            client_id="$APP_CLIENT_ID_VAR"
+            client_id_source="the CICD_APP_CLIENT_ID variable"
+          fi
+          if [[ -z "$client_id" ]]; then
+            echo "::error::No GitHub App client ID in ${GITHUB_REPOSITORY}: set the CICD_APP_CLIENT_ID Actions variable (organization or repository), or pass the app-client-id input when calling this workflow."
             exit 1
           fi
+          if [[ ! "$client_id" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::GitHub App client ID from ${client_id_source} is not a client ID: '${client_id}'."
+            exit 1
+          fi
+          if [[ "$HAS_APP_PRIVATE_KEY" != "true" ]]; then
+            echo "::error::CICD_APP_PRIVATE_KEY is empty in ${GITHUB_REPOSITORY}: the secret must be visible to this repository and passed by callers (GitHub App with Contents read & write on ${TARGET_REPO})."
+            exit 1
+          fi
+          echo "GitHub App client ID ${client_id} (from ${client_id_source})"
+          echo "client-id=${client_id}" >>"$GITHUB_OUTPUT"
 
           # Under workflow_call the github context is the caller's, so "started
           # by hand from this file" has to be read off the workflow ref.
@@ -180,13 +217,27 @@ jobs:
           echo "Checking out ${TARGET_REPO}@${ref} (dry-run: ${DRY_RUN}, manual: ${manual})"
           echo "ref=${ref}" >>"$GITHUB_OUTPUT"
 
+      # Installation token scoped to this one repository and to Contents:
+      # write, whatever else the App is installed on or allowed to do. Revoked
+      # by the action's post step when the job ends.
+      - name: Mint GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          client-id: ${{ steps.validate.outputs.client-id }}
+          private-key: ${{ secrets.CICD_APP_PRIVATE_KEY }}
+          owner: ${{ env.TARGET_OWNER }}
+          repositories: ${{ env.TARGET_REPO_NAME }}
+          permission-contents: write
+
       - name: Checkout chart repository
         uses: actions/checkout@v6.0.2
         with:
           # Explicit on purpose: under workflow_call the defaults are the caller's.
           repository: ${{ env.TARGET_REPO }}
           ref: ${{ steps.validate.outputs.ref }}
-          token: ${{ secrets.ORG_GH_BOT_PAT }}
+          # Persisted in the clone: the push below uses it too.
+          token: ${{ steps.app-token.outputs.token }}
           fetch-depth: 0
 
       # Local only. Runs in full even when no app is selected, so a broken
@@ -380,6 +431,9 @@ jobs:
           current=$(yq '.version' "$CHART_DIR/Chart.yaml")
           [[ "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
             || die "Chart.yaml version '${current}' is not plain X.Y.Z; bump it by hand first."
+          label_version=$(yq '.global.chartVersion' "$CHART_DIR/values.yaml")
+          [[ "$label_version" == "$current" ]] \
+            || die "values.yaml global.chartVersion '${label_version}' differs from Chart.yaml version '${current}'; align them first."
           major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
           case "$VERSION_UPGRADE" in
             major) major=$((major + 1)); minor=0; patch=0 ;;
@@ -560,6 +614,14 @@ jobs:
               return 0
             fi
             key=${path##*.}
+            # yq's line numbers ignore a leading comment block (values.yaml has
+            # one). If the reported line is not this key, fall back to the
+            # key's only occurrence in the file; the read-back below verifies.
+            if ! sed -n "${line}p" "$file" | grep -qE "^[[:space:]]*${key}:"; then
+              mapfile -t hits < <(grep -nE "^[[:space:]]*${key}:" "$file" | cut -d: -f1)
+              [[ ${#hits[@]} -eq 1 ]] || die "${file}: cannot locate ${path} unambiguously"
+              line=${hits[0]}
+            fi
             new=$value
             [[ "$style" == "plain" ]] || new="\"${value}\""
             sed -i -E "${line}s|^([[:space:]]*${key}:[[:space:]]*).*\$|\\1${new}|" "$file"
@@ -578,6 +640,8 @@ jobs:
 
           # appVersion is deliberately left alone.
           set_scalar "$CHART_DIR/Chart.yaml" .version "$VERSION" plain
+          # Shared-resource label version for the parent chart and the subcharts.
+          set_scalar "$CHART_DIR/values.yaml" .global.chartVersion "$VERSION"
 
           previous_re=${PREVIOUS//./\\.}
           for doc in "$CHART_DIR/README.md" "$CHART_DIR/docs/install.md"; do
@@ -752,10 +816,17 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
           VERSION_UPGRADE: ${{ inputs.version-upgrade }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Commit as the App's bot user, so the author matches the pusher and
+          # GitHub links the commit to the App.
+          [[ "$APP_SLUG" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::Unexpected GitHub App slug '${APP_SLUG}'"; exit 1; }
+          bot_id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          [[ "$bot_id" =~ ^[0-9]+$ ]] || { echo "::error::Could not look up the user id of ${APP_SLUG}[bot]"; exit 1; }
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
 
           message="$RUNNER_TEMP/commit-message.txt"
           {
@@ -774,7 +845,7 @@ jobs:
 
           # Exactly the files this run is allowed to change: version files
           # plus the values files of the pins it resolved.
-          files=("$CHART_DIR/Chart.yaml" "$CHART_DIR/README.md" "$CHART_DIR/docs/install.md")
+          files=("$CHART_DIR/Chart.yaml" "$CHART_DIR/values.yaml" "$CHART_DIR/README.md" "$CHART_DIR/docs/install.md")
           while IFS= read -r values; do
             files+=("$CHART_DIR/$values")
           done < <(cut -f1 "$RUNNER_TEMP/pins.tsv" | sort -u)

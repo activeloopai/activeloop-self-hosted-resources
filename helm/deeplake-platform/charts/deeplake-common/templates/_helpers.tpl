@@ -21,9 +21,15 @@ app.kubernetes.io/managed-by: {{ .ctx.Release.Service }}
 app.kubernetes.io/part-of: deeplake-platform
 {{- end -}}
 
-{{/* Labels for shared resources (Services, Ingress, RBAC, ...): the version is the chart appVersion. */}}
+{{/*
+Labels for shared resources (Services, Ingress, RBAC, ConfigMaps, ...): the
+version is the version of the chart that renders the object, as a valid label
+value. Workloads use deeplake.workloadLabels instead.
+*/}}
 {{- define "deeplake.labels" -}}
-{{- include "deeplake.labelsWithVersion" (dict "ctx" . "version" .Chart.AppVersion) -}}
+{{- $version := .Values.global.chartVersion | default .Chart.Version | toString | replace "+" "_" | trunc 63 -}}
+{{- $version = regexReplaceAll "^[^A-Za-z0-9]+|[^A-Za-z0-9]+$" (regexReplaceAll "[^A-Za-z0-9._-]" $version "-") "" -}}
+{{- include "deeplake.labelsWithVersion" (dict "ctx" . "version" $version) -}}
 {{- end -}}
 
 {{/*

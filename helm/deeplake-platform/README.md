@@ -324,10 +324,12 @@ Operator from Key Vault / Secrets Manager.
   image tag of its main container (`server-v0.57.0-0e69433`, `26.7.0`, ...;
   the first 12 hex of the digest when an image is referenced by digest only):
   `kubectl get deploy,pods -L app.kubernetes.io/version`. Services, Ingress,
-  RBAC and other shared objects keep the chart `appVersion` there. Selectors
-  are unchanged. Pod templates gained labels, so **the first upgrade to a chart
-  version with this change rolls every pod once**, including the pg-deeplake
-  pool; after that a pod only rolls when its own image or config changes.
+  ServiceAccounts, RBAC, ConfigMaps and other shared objects carry the platform
+  chart version instead (`global.chartVersion`, kept equal to `Chart.yaml` by
+  the release workflow), in the subcharts too. Selectors are unchanged. Pod
+  templates gained labels, so **the first upgrade to a chart version with this
+  change rolls every pod once**, including the pg-deeplake pool; after that a
+  pod only rolls when its own image or config changes.
 
 The chart has no remote dependencies and renders with no network access.
 
@@ -343,7 +345,8 @@ workflow, always from `main`. One run:
    moving tag itself never reaches the chart. Which apps exist, their images,
    moving tags and version-tag patterns come from the
    [release config](#release-config).
-2. Bumps `version` in `Chart.yaml` (`appVersion` is left alone) and the
+2. Bumps `version` in `Chart.yaml` and `global.chartVersion` in `values.yaml`
+   (`appVersion` is left alone), and the
    `--version` in the install snippets of this file and `docs/install.md`.
 3. Fails if that chart version already exists on quay.io or as a git tag.
 4. Lints and renders the chart (`test/example-values.yaml`, plus each
@@ -450,7 +453,7 @@ the image pin table and the chart diff; the packaged chart and the diff are
 attached to the run as an artifact (kept 7 days).
 
 A dry run needs the same secrets as a release, because it pulls manifests from
-quay.io and checks out with the PAT.
+quay.io and checks out with the GitHub App token.
 
 A manual dry run may be started from any branch, and then tests that branch:
 its workflow file, release config and chart. Use this to try a change to any
@@ -490,9 +493,11 @@ jobs:
     with:
       version-upgrade: patch
       update-deeplake-ui: true
+      # Optional. Empty or omitted: the CICD_APP_CLIENT_ID variable is used.
+      # app-client-id: ${{ vars.CICD_APP_CLIENT_ID }}
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-      ORG_GH_BOT_PAT: ${{ secrets.ORG_GH_BOT_PAT }}
+      CICD_APP_PRIVATE_KEY: ${{ secrets.CICD_APP_PRIVATE_KEY }}
 ```
 
 Pass the two secrets explicitly instead of `secrets: inherit`. `inherit` hands
@@ -501,25 +506,40 @@ this workflow every secret the calling repository can read; it needs two.
 The calling job needs no extra `permissions:`; the default read-only
 `GITHUB_TOKEN` is enough, because it is never used to write.
 
-`ORG_GH_BOT_PAT` is mandatory. In a called workflow `GITHUB_TOKEN` belongs
-to the calling repository and cannot push to this one, so the commit and tag
-are pushed with the PAT.
+`CICD_APP_PRIVATE_KEY` is mandatory. In a called workflow `GITHUB_TOKEN`
+belongs to the calling repository and cannot push to this one, so the workflow
+mints a GitHub App installation token, scoped to this repository and to
+`contents: write`, and checks out, commits and pushes with it.
+
+The App's client ID is read from the `CICD_APP_CLIENT_ID` variable. A called
+workflow may resolve `vars` in the calling repository's context, so do not
+rely on a value set only on this repository: make it an organization variable
+visible to the caller, or pass `app-client-id` explicitly. The input wins when
+both are set.
 
 Runs are queued per calling repository only. Two repositories releasing at the
 same moment are not serialized: the slower one fails at the push (step 5,
 nothing published yet) and has to be re-run.
 
-### Required secrets
+### Required secrets and variables
 
-| Secret | Used for | Needed |
-| --- | --- | --- |
-| `OP_SERVICE_ACCOUNT_TOKEN` | 1Password service account that can read `op://GitHub Actions/registry-creds/quay/QUAY_USERNAME` and `.../QUAY_PASSWORD`. That quay.io account must be able to pull the four component images and push `activeloopai/charts/deeplake-platform`. | Always |
-| `ORG_GH_BOT_PAT` | `contents: write` on this repository: push to `main` and push the tag. | Always, manual runs included. There is no `GITHUB_TOKEN` fallback. |
+| Name | Kind | Used for | Needed |
+| --- | --- | --- | --- |
+| `OP_SERVICE_ACCOUNT_TOKEN` | secret | 1Password service account that can read `op://GitHub Actions/registry-creds/quay/QUAY_USERNAME` and `.../QUAY_PASSWORD`. That quay.io account must be able to pull the four component images and push `activeloopai/charts/deeplake-platform`. | Always |
+| `CICD_APP_PRIVATE_KEY` | secret | Private key of the CI/CD GitHub App. Its installation token checks out, commits, and pushes `main` and the tag. | Always, manual and dry runs included. There is no `GITHUB_TOKEN` fallback. |
+| `CICD_APP_CLIENT_ID` | variable | Client ID of the same App (not a secret). | Always, unless a caller passes the `app-client-id` input. |
 
-Both are organization secrets and must be made visible to this repository (for
-manual runs) and to every calling repository. If `main` becomes a protected
-branch, the PAT's user needs to be allowed to push to it (the commit is only
-authored as `github-actions[bot]`; the PAT's user is the pusher).
+The two secrets and the variable must be visible to this repository (for
+manual runs) and to every calling repository.
+
+The GitHub App must be installed on this repository with the Repository
+permission **Contents: read & write**. The workflow asks for a token limited to
+this repository and to that permission, so other repositories or permissions
+the App has are not exposed to the job. Commits are authored and pushed as the
+App's bot user, `<app-slug>[bot]`.
+
+If `main` becomes a protected branch (or gets a ruleset), add the App to the
+bypass list, or the release push is rejected.
 
 ### Recovering a partial release
 
