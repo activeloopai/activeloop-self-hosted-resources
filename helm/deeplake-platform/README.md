@@ -413,9 +413,10 @@ workflow enforces on every run, whether or not an app is selected:
 
 Set `dry-run` to run everything up to and including `helm package` — config
 validation, the "already released" check, digest resolution, file edits, lint
-and render — and then stop. Nothing is committed, tagged or pushed to quay.io. The
-job summary is headed "DRY RUN" and shows the planned version, the image pin
-table and the chart diff; the packaged chart and the diff are attached to the run as an artifact (kept 7 days).
+and render — and then stop. Nothing is committed, tagged or pushed to
+quay.io. The job summary is headed "DRY RUN" and shows the planned version,
+the image pin table and the chart diff; the packaged chart and the diff are
+attached to the run as an artifact (kept 7 days).
 
 A dry run needs the same secrets as a release, because it pulls manifests from
 quay.io and checks out with the PAT.
