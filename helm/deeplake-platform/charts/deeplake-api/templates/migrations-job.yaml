@@ -32,7 +32,7 @@ spec:
       {{- if $g.postgres.enabled }}
       initContainers:
         - name: wait-for-db
-          image: {{ include "deeplake.image" (dict "ctx" . "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" $v.image.setupTag)) }}
+          image: {{ include "deeplake.image" (dict "ctx" . "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" $v.image.setupTag "digest" $v.image.setupDigest)) }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
           command:
             - sh
@@ -52,7 +52,7 @@ spec:
       {{- end }}
       containers:
         - name: migrate
-          image: {{ include "deeplake.image" (dict "ctx" . "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" $v.image.setupTag)) }}
+          image: {{ include "deeplake.image" (dict "ctx" . "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" $v.image.setupTag "digest" $v.image.setupDigest)) }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
           env:
             {{- include "deeplake-api.env" . | nindent 12 }}

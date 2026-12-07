@@ -13,19 +13,3 @@ global:
     audience: "https://api.deeplake.acme.internal"
   database:
     host: pg.acme.internal
-# Built from the `self-hosted` branches of deeplake-api (dd29401) and deeplake-ui (1fd41024), 21 Oct.
-deeplake-api:
-  image:
-    serverTag: server-v0.57.0-dd29401
-    workerTag: worker-v0.57.0-dd29401
-    setupTag: setup-v0.57.0-dd29401
-deeplake-ui:
-  image:
-    tag: v0.44.6-1fd41024
-dlpg:
-  proxy:
-    image:
-      tag: 0b94311d8dfc28995e293adbccd527026952882d
-  pool:
-    image:
-      tag: 18_4.7.5_a369c290a9ee717869e9310f1bd992eb4281d15b

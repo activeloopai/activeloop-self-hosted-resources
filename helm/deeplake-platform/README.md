@@ -320,3 +320,121 @@ Operator from Key Vault / Secrets Manager.
   schedule a pod at the limit.
 
 The chart has no remote dependencies and renders with no network access.
+
+## Releasing
+
+Maintainers only. Releases are cut by the
+[`release-deeplake-platform`](../../.github/workflows/release-deeplake-platform.yaml)
+workflow, always from `main`. One run:
+
+1. For each selected component, resolves the digest its moving tag points at
+   right now and writes tag + digest into the subchart `values.yaml`.
+2. Bumps `version` in `Chart.yaml` (`appVersion` is left alone) and the
+   `--version` in the install snippets of this file and `docs/install.md`.
+3. Fails if that chart version already exists on quay.io or as a git tag.
+4. Lints and renders the chart (`test/example-values.yaml`, plus each
+   `values-*.yaml` on top of it) and checks every pinned image renders by digest.
+5. Commits to `main` and tags `deeplake-platform-<version>` in one atomic push.
+6. Pushes the chart to `oci://quay.io/activeloopai/charts` and creates the
+   GitHub release with the component / tag / digest table.
+
+### Inputs
+
+| Input | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `version-upgrade` | `major` \| `minor` \| `patch` | `patch` | Which part of the chart version to bump. |
+| `update-deeplake-ui` | boolean | `false` | Pin `activeloopai/deeplake-ui` to the digest of `self-hosted`. |
+| `update-deeplake-api` | boolean | `false` | Pin `activeloopai/deeplake-api` to the digests of `server-self-hosted`, `worker-self-hosted` and `setup-self-hosted`. |
+| `update-pg-proxy` | boolean | `false` | Pin `activeloopai/pg-proxy` to the digest of `latest`. |
+| `update-pg-deeplake` | boolean | `false` | Pin `activeloopai/pg-deeplake-stateless` to the digest of `18`. |
+
+With no component selected the run is a version-bump-only release. A component
+that is not selected keeps whatever pin it already has.
+
+The digest is whatever the moving tag points at when the job runs, not when it
+was queued. The three `deeplake-api` tags are resolved one after another and
+nothing in the images identifies their build, so the workflow cannot verify
+they belong together: do not release while a `deeplake-api` image build is
+still publishing.
+
+Outputs (for callers): `version` (`0.1.5`) and `tag` (`deeplake-platform-0.1.5`).
+
+### Run manually
+
+Actions -> "Release deeplake-platform chart" -> Run workflow (branch `main`), or:
+
+```bash
+gh workflow run release-deeplake-platform.yaml \
+  --repo activeloopai/activeloop-self-hosted-resources --ref main \
+  -f version-upgrade=patch -f update-deeplake-api=true
+```
+
+### Call from another repository
+
+```yaml
+jobs:
+  build:
+    # ... builds and pushes deeplake-ui:self-hosted ...
+
+  release-chart:
+    needs: build
+    uses: activeloopai/activeloop-self-hosted-resources/.github/workflows/release-deeplake-platform.yaml@main
+    with:
+      version-upgrade: patch
+      update-deeplake-ui: true
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+      ORG_GH_BOT_PAT: ${{ secrets.ORG_GH_BOT_PAT }}
+```
+
+Pass the two secrets explicitly instead of `secrets: inherit`. `inherit` hands
+this workflow every secret the calling repository can read; it needs two.
+
+The calling job needs no extra `permissions:`; the default read-only
+`GITHUB_TOKEN` is enough, because it is never used to write.
+
+`ORG_GH_BOT_PAT` is mandatory. In a called workflow `GITHUB_TOKEN` belongs
+to the calling repository and cannot push to this one, so the commit, tag and
+GitHub release are made with the PAT.
+
+Runs are queued per calling repository only. Two repositories releasing at the
+same moment are not serialized: the slower one fails at the push (step 5,
+nothing published yet) and has to be re-run.
+
+### Required secrets
+
+| Secret | Used for | Needed |
+| --- | --- | --- |
+| `OP_SERVICE_ACCOUNT_TOKEN` | 1Password service account that can read `op://GitHub Actions/registry-creds/quay/QUAY_USERNAME` and `.../QUAY_PASSWORD`. That quay.io account must be able to pull the four component images and push `activeloopai/charts/deeplake-platform`. | Always |
+| `ORG_GH_BOT_PAT` | `contents: write` on this repository: push to `main`, push the tag, create the release. | Always, manual runs included. There is no `GITHUB_TOKEN` fallback. |
+
+Both are organization secrets and must be made visible to this repository (for
+manual runs) and to every calling repository. If `main` becomes a protected
+branch, the PAT's user needs to be allowed to push to it (the commit is only
+authored as `github-actions[bot]`; the PAT's user is the pusher).
+
+### Recovering a partial release
+
+Everything up to the push in step 5 is local, so a failure before it publishes
+nothing: fix the cause and run again.
+
+After that push, the commit and tag are on `main`. If the chart push or the
+GitHub release then fails, do **not** re-run the workflow — it would cut the
+next version. Finish the release from the tag instead, with the same Helm
+major version the workflow pins (`HELM_VERSION`):
+
+```bash
+TAG=deeplake-platform-0.1.5   # the tag from the failed run
+
+git fetch origin --tags && git checkout "$TAG"
+helm registry login quay.io
+helm package helm/deeplake-platform --destination /tmp/chart
+helm push "/tmp/chart/$TAG.tgz" oci://quay.io/activeloopai/charts
+
+# The annotated tag carries the pinned digests as its message.
+gh release create "$TAG" --verify-tag --title "deeplake-platform ${TAG#deeplake-platform-}" --notes-from-tag
+```
+
+Skip whichever of the two already succeeded; `helm push` of an existing version
+overwrites the tag on quay.io, so check first
+(`skopeo list-tags docker://quay.io/activeloopai/charts/deeplake-platform`).

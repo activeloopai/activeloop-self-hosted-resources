@@ -26,12 +26,31 @@ app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 
+{{/*
+Image reference from a dict of registry / repository / tag / digest.
+  no digest:     [registry/]repository:tag   (tag defaults to the chart appVersion)
+  digest + tag:  [registry/]repository:tag@digest
+  digest only:   [registry/]repository@digest
+With a digest the runtime pulls by digest; the tag is informational only.
+*/}}
 {{- define "deeplake.image" -}}
 {{- $registry := .image.registry | default .ctx.Values.global.imageRegistry -}}
+{{- $repository := .image.repository -}}
 {{- if $registry -}}
-{{- printf "%s/%s:%s" $registry .image.repository (.image.tag | default .ctx.Chart.AppVersion) -}}
+{{- $repository = printf "%s/%s" $registry .image.repository -}}
+{{- end -}}
+{{- $digest := .image.digest | default "" -}}
+{{- if $digest -}}
+{{- if not (regexMatch "^[a-z0-9]+:[a-f0-9]{32,}$" $digest) -}}
+{{- fail (printf "image digest for %s must look like sha256:<hex>, got %q" $repository $digest) -}}
+{{- end -}}
+{{- if .image.tag -}}
+{{- printf "%s:%s@%s" $repository .image.tag $digest -}}
 {{- else -}}
-{{- printf "%s:%s" .image.repository (.image.tag | default .ctx.Chart.AppVersion) -}}
+{{- printf "%s@%s" $repository $digest -}}
+{{- end -}}
+{{- else -}}
+{{- printf "%s:%s" $repository (.image.tag | default .ctx.Chart.AppVersion) -}}
 {{- end -}}
 {{- end -}}
 

@@ -41,7 +41,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: {{ $component }}
-          image: {{ include "deeplake.image" (dict "ctx" $ "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" (ternary $v.image.serverTag $v.image.workerTag $isServer))) }}
+          image: {{ include "deeplake.image" (dict "ctx" $ "image" (dict "registry" $v.image.registry "repository" $v.image.repository "tag" (ternary $v.image.serverTag $v.image.workerTag $isServer) "digest" (ternary $v.image.serverDigest $v.image.workerDigest $isServer))) }}
           imagePullPolicy: {{ $v.image.pullPolicy }}
           {{- if $isServer }}
           ports:

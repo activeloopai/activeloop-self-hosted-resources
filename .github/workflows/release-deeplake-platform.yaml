@@ -1,0 +1,562 @@
+# Releases the deeplake-platform Helm chart: optionally re-pins component images
+# to the digest their moving tag points at right now, bumps the chart version,
+# commits + tags on main, pushes the chart to quay.io and creates a GitHub
+# release.
+#
+# Runs manually (workflow_dispatch) or from another repository (workflow_call),
+# e.g. as a job that `needs:` an image build. See "Releasing" in
+# helm/deeplake-platform/README.md for the caller contract.
+#
+# Secrets:
+#   OP_SERVICE_ACCOUNT_TOKEN  1Password service account; must be able to read
+#                             op://GitHub Actions/registry-creds/quay/*. That
+#                             quay account needs pull on the component images
+#                             and push on activeloopai/charts/deeplake-platform.
+#   ORG_GH_BOT_PAT            contents:write on this repository. Required for
+#                             every run, manual ones included: it is the only
+#                             identity that checks out, pushes and releases.
+#                             github.token is never used to write (under
+#                             workflow_call it belongs to the CALLER anyway).
+name: Release deeplake-platform chart
+
+run-name: Release deeplake-platform (${{ inputs.version-upgrade }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version-upgrade:
+        description: Chart version component to bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+        required: true
+      update-deeplake-ui:
+        description: Pin deeplake-ui to the current digest of `self-hosted`
+        type: boolean
+        default: false
+      update-deeplake-api:
+        description: Pin deeplake-api to the current digests of `{server,worker,setup}-self-hosted`
+        type: boolean
+        default: false
+      update-pg-proxy:
+        description: Pin pg-proxy to the current digest of `latest`
+        type: boolean
+        default: false
+      update-pg-deeplake:
+        description: Pin pg-deeplake-stateless to the current digest of `18`
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version-upgrade:
+        description: "Chart version component to bump: major | minor | patch"
+        type: string
+        default: patch
+      update-deeplake-ui:
+        description: Pin deeplake-ui to the current digest of `self-hosted`
+        type: boolean
+        default: false
+      update-deeplake-api:
+        description: Pin deeplake-api to the current digests of `{server,worker,setup}-self-hosted`
+        type: boolean
+        default: false
+      update-pg-proxy:
+        description: Pin pg-proxy to the current digest of `latest`
+        type: boolean
+        default: false
+      update-pg-deeplake:
+        description: Pin pg-deeplake-stateless to the current digest of `18`
+        type: boolean
+        default: false
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        description: 1Password service account token (quay.io credentials)
+        required: true
+      ORG_GH_BOT_PAT:
+        description: Token with contents:write on activeloopai/activeloop-self-hosted-resources
+        required: true
+    outputs:
+      version:
+        description: Released chart version, e.g. 0.1.5
+        value: ${{ jobs.release.outputs.version }}
+      tag:
+        description: Git tag and GitHub release name, e.g. deeplake-platform-0.1.5
+        value: ${{ jobs.release.outputs.tag }}
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release deeplake-platform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # github.token is not used for any write: every write to this repository
+    # goes through ORG_GH_BOT_PAT. Keeping this at read means a calling
+    # repository needs no elevated permissions on its own token.
+    permissions:
+      contents: read
+    # Serializes runs that share a caller repository only: under workflow_call
+    # the group lives in the caller's repository, so releases started from two
+    # different repositories can still overlap. The real guard is the atomic,
+    # fast-forward-only push of commit + tag below: the loser fails before
+    # anything is published and can simply be re-run.
+    concurrency:
+      group: deeplake-platform-release
+      cancel-in-progress: false
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      TARGET_REPO: activeloopai/activeloop-self-hosted-resources
+      TARGET_BRANCH: main
+      CHART_DIR: helm/deeplake-platform
+      CHART_NAME: deeplake-platform
+      CHART_REGISTRY: quay.io
+      CHART_OCI_REPO: quay.io/activeloopai/charts
+      HELM_VERSION: v4.3.3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate inputs
+        env:
+          VERSION_UPGRADE: ${{ inputs.version-upgrade }}
+          HAS_BOT_PAT: ${{ secrets.ORG_GH_BOT_PAT != '' }}
+        run: |
+          set -euo pipefail
+          case "$VERSION_UPGRADE" in
+            major|minor|patch) ;;
+            *) echo "::error::version-upgrade must be major, minor or patch; got '${VERSION_UPGRADE}'"; exit 1 ;;
+          esac
+          # Required for every run; there is no github.token fallback.
+          if [[ "$HAS_BOT_PAT" != "true" ]]; then
+            echo "::error::ORG_GH_BOT_PAT is empty in ${GITHUB_REPOSITORY}: it must be visible to this repository and passed by callers (contents:write on ${TARGET_REPO})."
+            exit 1
+          fi
+          if [[ "$GITHUB_REPOSITORY" == "$TARGET_REPO" && "$GITHUB_REF" != "refs/heads/${TARGET_BRANCH}" ]]; then
+            # The release is always cut from TARGET_BRANCH; running this file
+            # from another ref would release main with unreviewed release logic.
+            echo "::error::Run this workflow from ${TARGET_BRANCH}; got ${GITHUB_REF}."
+            exit 1
+          fi
+
+      - name: Checkout ${{ env.TARGET_REPO }}@${{ env.TARGET_BRANCH }}
+        uses: actions/checkout@v6.0.2
+        with:
+          # Explicit on purpose: under workflow_call the defaults are the caller's.
+          repository: ${{ env.TARGET_REPO }}
+          ref: ${{ env.TARGET_BRANCH }}
+          token: ${{ secrets.ORG_GH_BOT_PAT }}
+          fetch-depth: 0
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Load quay.io credentials
+        id: op
+        uses: 1password/load-secrets-action@v4.0.0
+        with:
+          export-env: false
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          QUAY_USERNAME: op://GitHub Actions/registry-creds/quay/QUAY_USERNAME
+          QUAY_PASSWORD: op://GitHub Actions/registry-creds/quay/QUAY_PASSWORD
+
+      # Writes ~/.docker/config.json, which skopeo reads through --authfile.
+      - name: Log in to quay.io (docker, skopeo)
+        uses: docker/login-action@v4.1.0
+        with:
+          registry: ${{ env.CHART_REGISTRY }}
+          username: ${{ steps.op.outputs.QUAY_USERNAME }}
+          password: ${{ steps.op.outputs.QUAY_PASSWORD }}
+
+      - name: Log in to quay.io (helm)
+        env:
+          QUAY_USERNAME: ${{ steps.op.outputs.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ steps.op.outputs.QUAY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          helm version --short
+          printf '%s' "$QUAY_PASSWORD" | helm registry login "$CHART_REGISTRY" --username "$QUAY_USERNAME" --password-stdin
+
+      - name: Compute version and check it is unreleased
+        id: version
+        env:
+          VERSION_UPGRADE: ${{ inputs.version-upgrade }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+
+          current=$(yq '.version' "$CHART_DIR/Chart.yaml")
+          [[ "$current" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || die "Chart.yaml version '${current}' is not plain X.Y.Z; bump it by hand first."
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          case "$VERSION_UPGRADE" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+            *) die "unexpected version-upgrade '${VERSION_UPGRADE}'" ;;
+          esac
+          version="${major}.${minor}.${patch}"
+          tag="${CHART_NAME}-${version}"
+          echo "Chart version: ${current} -> ${version} (${VERSION_UPGRADE})"
+
+          # Chart tags on quay are immutable in practice: customers pin them.
+          tags_json=$(skopeo list-tags --retry-times 3 --authfile "$HOME/.docker/config.json" \
+            "docker://${CHART_OCI_REPO}/${CHART_NAME}")
+          if jq -e --arg v "$version" '.Tags | index($v) != null' <<<"$tags_json" >/dev/null; then
+            die "${CHART_OCI_REPO}/${CHART_NAME}:${version} already exists on the registry."
+          fi
+          remote_tag=$(git ls-remote --tags origin "refs/tags/${tag}")
+          [[ -z "$remote_tag" ]] || die "git tag ${tag} already exists in ${TARGET_REPO}."
+
+          {
+            echo "previous=${current}"
+            echo "version=${version}"
+            echo "tag=${tag}"
+          } >>"$GITHUB_OUTPUT"
+
+      # Network only, no file edits. Emits $RUNNER_TEMP/pins.tsv, one line per
+      # image to pin: values file, tag path, digest path, image, tag, digest.
+      - name: Resolve image digests
+        env:
+          UPDATE_DEEPLAKE_UI: ${{ inputs.update-deeplake-ui }}
+          UPDATE_DEEPLAKE_API: ${{ inputs.update-deeplake-api }}
+          UPDATE_PG_PROXY: ${{ inputs.update-pg-proxy }}
+          UPDATE_PG_DEEPLAKE: ${{ inputs.update-pg-deeplake }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+
+          authfile="$HOME/.docker/config.json"
+          pins="$RUNNER_TEMP/pins.tsv"
+          raw="$RUNNER_TEMP/manifest.json"
+          : >"$pins"
+
+          # Chart-wide default registry; the per-image `registry` keys are empty.
+          registry=$(yq '.global.imageRegistry' "$CHART_DIR/values.yaml")
+          [[ -n "$registry" && "$registry" != "null" ]] || die "global.imageRegistry is empty in values.yaml"
+
+          # resolve <values file> <repository path> <tag path> <digest path> <moving tag>
+          resolve() {
+            local file=$1 repo_path=$2 tag_path=$3 digest_path=$4 tag=$5
+            local repo image digest
+            repo=$(yq "$repo_path" "$CHART_DIR/$file")
+            [[ -n "$repo" && "$repo" != "null" ]] || die "${file}: ${repo_path} is empty"
+            image="${registry}/${repo}"
+
+            # One fetch: the digest and the platform check below are computed
+            # from the same bytes, so a tag moving mid-run cannot split them.
+            skopeo inspect --raw --retry-times 3 --authfile "$authfile" "docker://${image}:${tag}" >"$raw"
+            [[ -s "$raw" ]] || die "${image}:${tag}: registry returned an empty manifest"
+            digest="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || die "${image}:${tag}: could not compute a digest"
+
+            # Must be a multi-arch index that includes linux/amd64. A single-arch
+            # manifest has no .manifests[] and fails here too.
+            jq -e '[.manifests[]?.platform | select(.os == "linux" and .architecture == "amd64")] | length > 0' "$raw" >/dev/null \
+              || die "${image}:${tag} (${digest}) is not an image index containing linux/amd64"
+
+            # The registry must serve exactly these bytes under that digest.
+            skopeo inspect --raw --retry-times 3 --authfile "$authfile" "docker://${image}@${digest}" \
+              | cmp -s - "$raw" || die "${image}@${digest} does not resolve to the manifest of :${tag}"
+
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$file" "$tag_path" "$digest_path" "$image" "$tag" "$digest" >>"$pins"
+            echo "resolved ${image}:${tag} -> ${digest}"
+          }
+
+          if [[ "$UPDATE_DEEPLAKE_UI" == "true" ]]; then
+            resolve charts/deeplake-ui/values.yaml .image.repository .image.tag .image.digest self-hosted
+          fi
+          if [[ "$UPDATE_DEEPLAKE_API" == "true" ]]; then
+            # Three tags of one build. The images carry no build metadata, so
+            # "same build" cannot be verified here; the image pipeline owns it.
+            resolve charts/deeplake-api/values.yaml .image.repository .image.serverTag .image.serverDigest server-self-hosted
+            resolve charts/deeplake-api/values.yaml .image.repository .image.workerTag .image.workerDigest worker-self-hosted
+            resolve charts/deeplake-api/values.yaml .image.repository .image.setupTag .image.setupDigest setup-self-hosted
+          fi
+          if [[ "$UPDATE_PG_PROXY" == "true" ]]; then
+            resolve charts/dlpg/values.yaml .proxy.image.repository .proxy.image.tag .proxy.image.digest latest
+          fi
+          if [[ "$UPDATE_PG_DEEPLAKE" == "true" ]]; then
+            resolve charts/dlpg/values.yaml .pool.image.repository .pool.image.tag .pool.image.digest "18"
+          fi
+
+          [[ -s "$pins" ]] || echo "No component selected: version-bump-only release."
+
+      - name: Update chart files
+        env:
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+
+          # set_scalar <file> <yq path> <value> [quoted|plain]
+          # Rewrites one existing scalar in place. yq locates the line and
+          # verifies the result; sed does the write, because `yq -i` drops
+          # every blank line in these files and would bury the real change.
+          set_scalar() {
+            local file=$1 path=$2 value=$3 style=${4:-quoted}
+            local line key new
+            [[ "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._:-]*$ ]] || die "refusing to write unexpected value '${value}' to ${file} ${path}"
+            line=$(yq "${path} | line" "$file")
+            [[ "$line" =~ ^[1-9][0-9]*$ ]] || die "${file}: ${path} not found"
+            key=${path##*.}
+            new=$value
+            [[ "$style" == "plain" ]] || new="\"${value}\""
+            sed -i -E "${line}s|^([[:space:]]*${key}:[[:space:]]*).*\$|\\1${new}|" "$file"
+            [[ "$(yq "$path" "$file")" == "$value" ]] || die "${file}: failed to set ${path}"
+          }
+
+          # Tags are always quoted: an unquoted `18` would reach the template as a number.
+          while IFS=$'\t' read -r file tag_path digest_path _image tag digest; do
+            set_scalar "$CHART_DIR/$file" "$tag_path" "$tag"
+            set_scalar "$CHART_DIR/$file" "$digest_path" "$digest"
+          done <"$RUNNER_TEMP/pins.tsv"
+
+          # appVersion is deliberately left alone.
+          set_scalar "$CHART_DIR/Chart.yaml" .version "$VERSION" plain
+
+          previous_re=${PREVIOUS//./\\.}
+          for doc in "$CHART_DIR/README.md" "$CHART_DIR/docs/install.md"; do
+            sed -i -E "s/(--version[[:space:]]+)${previous_re}([^0-9A-Za-z.+-]|\$)/\\1${VERSION}\\2/g" "$doc"
+            grep -qF -- "--version ${VERSION}" "$doc" \
+              || die "${doc}: no '--version ${PREVIOUS}' to update; fix the install snippet by hand first."
+          done
+
+          git --no-pager diff --stat
+
+      - name: Lint and render
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+
+          out="$RUNNER_TEMP/render"
+          mkdir -p "$out"
+          example="$CHART_DIR/test/example-values.yaml"
+
+          # check <name> <helm value args...>: lint, render, and assert that
+          # every pinned image is rendered by digest and nowhere by tag alone.
+          check() {
+            local name=$1; shift
+            echo "::group::${name}"
+            helm lint "$CHART_DIR" "$@"
+            helm template release "$CHART_DIR" --namespace deeplake "$@" >"$out/${name}.yaml"
+            sed -n -E 's/^[[:space:]]*(-[[:space:]]+)?image:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\2/p' \
+              "$out/${name}.yaml" | sort -u >"$out/${name}.images"
+            cat "$out/${name}.images"
+            local image tag digest ref
+            while IFS=$'\t' read -r _file _tag_path _digest_path image tag digest; do
+              grep -qxF "${image}:${tag}@${digest}" "$out/${name}.images" \
+                || die "${name}: ${image}:${tag}@${digest} is not rendered"
+            done <"$RUNNER_TEMP/pins.tsv"
+            # Any other reference to a pinned repository means a template lost the digest.
+            while IFS= read -r image; do
+              while IFS= read -r ref; do
+                awk -F'\t' -v i="$image" -v r="$ref" '$4 == i && r == $4 ":" $5 "@" $6 { found = 1 } END { exit !found }' \
+                  "$RUNNER_TEMP/pins.tsv" || die "${name}: ${ref} is rendered without its pinned digest"
+              done < <(grep -E "^${image//./\\.}[:@]" "$out/${name}.images" || true)
+            done < <(cut -f4 "$RUNNER_TEMP/pins.tsv" | sort -u)
+            echo "::endgroup::"
+          }
+
+          # values.yaml alone does not render by design (REQUIRED keys have no
+          # default), so test/example-values.yaml is the base everywhere and
+          # each cloud overlay adds only the keys it blanks out.
+          check example -f "$example"
+          # Paths the example leaves off: the migration Job's wait-for-db init
+          # container (bundled Postgres) and the pool canary tier.
+          check bundled-canary -f "$example" --set global.postgres.enabled=true \
+            --set global.database.sslMode=disable --set dlpg.pool.canary.enabled=true
+          for overlay in "$CHART_DIR"/values-*.yaml; do
+            name=$(basename "$overlay" .yaml)
+            case "$name" in
+              values-azure)
+                extra=(--set global.storage.rootPath=az://acct/container/prefix
+                       --set global.workloadIdentity.azure.clientId=11111111-2222-3333-4444-555555555555
+                       --set global.workloadIdentity.azure.tenantId=66666666-7777-8888-9999-000000000000) ;;
+              values-aws)
+                extra=(--set global.storage.rootPath=s3://bucket/prefix
+                       --set global.workloadIdentity.aws.roleArn=arn:aws:iam::123456789012:role/deeplake) ;;
+              values-gcp)
+                extra=(--set global.storage.rootPath=gs://bucket/prefix
+                       --set global.workloadIdentity.gcp.serviceAccount=deeplake@project.iam.gserviceaccount.com) ;;
+              values-s3)
+                extra=(--set global.storage.rootPath=s3://bucket/prefix
+                       --set global.storage.s3.endpoint=http://minio.minio.svc:9000
+                       --set global.ingress.className=nginx) ;;
+              *)
+                die "No render inputs defined for ${overlay}; add a case for it in this step." ;;
+            esac
+            check "$name" -f "$example" -f "$overlay" "${extra[@]}"
+          done
+
+      # Everything up to here is local. Package before pushing to git so a
+      # packaging failure cannot leave a tag without a chart.
+      - name: Package chart
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          helm package "$CHART_DIR" --destination "$dist"
+          package="$dist/${CHART_NAME}-${VERSION}.tgz"
+          [[ -s "$package" ]] || { echo "::error::helm package did not produce ${package}"; exit 1; }
+          echo "path=${package}" >>"$GITHUB_OUTPUT"
+
+      - name: Write release notes
+        env:
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          registry=$(yq '.global.imageRegistry' "$CHART_DIR/values.yaml")
+
+          # row <component> <values file> <repository path> <tag path> <digest path>
+          # Reads the released state back from the chart, so components that
+          # were not touched in this run are listed with their existing pin.
+          row() {
+            local component=$1 file=$2 repo tag digest updated=no
+            repo=$(yq "$3" "$CHART_DIR/$file")
+            tag=$(yq "$4" "$CHART_DIR/$file")
+            digest=$(yq "$5" "$CHART_DIR/$file")
+            if awk -F'\t' -v f="$file" -v p="$4" '$1 == f && $2 == p { found = 1 } END { exit !found }' "$RUNNER_TEMP/pins.tsv"; then
+              updated=yes
+            fi
+            if [[ -n "$digest" ]]; then digest="\`${digest}\`"; else digest="not pinned (tag only)"; fi
+            # shellcheck disable=SC2016  # literal markdown backticks
+            printf '| %s | `%s/%s` | `%s` | %s | %s |\n' "$component" "$registry" "$repo" "$tag" "$digest" "$updated"
+          }
+
+          {
+            echo "Chart \`oci://${CHART_OCI_REPO}/${CHART_NAME}\` version \`${VERSION}\` (previous: \`${PREVIOUS}\`)."
+            echo
+            echo '```bash'
+            echo "helm upgrade --install deeplake oci://${CHART_OCI_REPO}/${CHART_NAME} --version ${VERSION} -f my-values.yaml"
+            echo '```'
+            echo
+            echo "| Component | Image | Tag | Digest | Updated in this release |"
+            echo "| --- | --- | --- | --- | --- |"
+            row "deeplake-ui" charts/deeplake-ui/values.yaml .image.repository .image.tag .image.digest
+            row "deeplake-api server" charts/deeplake-api/values.yaml .image.repository .image.serverTag .image.serverDigest
+            row "deeplake-api worker" charts/deeplake-api/values.yaml .image.repository .image.workerTag .image.workerDigest
+            row "deeplake-api setup" charts/deeplake-api/values.yaml .image.repository .image.setupTag .image.setupDigest
+            row "pg-proxy" charts/dlpg/values.yaml .proxy.image.repository .proxy.image.tag .proxy.image.digest
+            row "pg-deeplake-stateless" charts/dlpg/values.yaml .pool.image.repository .pool.image.tag .pool.image.digest
+          } >"$notes"
+          cat "$notes"
+
+      - name: Commit, tag and push
+        id: git-push
+        env:
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION_UPGRADE: ${{ inputs.version-upgrade }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          message="$RUNNER_TEMP/commit-message.txt"
+          {
+            echo "release(${CHART_NAME}): ${VERSION}"
+            echo
+            echo "Chart version ${PREVIOUS} -> ${VERSION} (${VERSION_UPGRADE})."
+            echo
+            if [[ -s "$RUNNER_TEMP/pins.tsv" ]]; then
+              echo "Pinned images:"
+              awk -F'\t' '{ printf "- %s:%s@%s\n", $4, $5, $6 }' "$RUNNER_TEMP/pins.tsv"
+            else
+              echo "No image pins changed."
+            fi
+          } >"$message"
+
+          git add -- "$CHART_DIR/Chart.yaml" "$CHART_DIR/README.md" "$CHART_DIR/docs/install.md" \
+            "$CHART_DIR/charts/deeplake-ui/values.yaml" "$CHART_DIR/charts/deeplake-api/values.yaml" \
+            "$CHART_DIR/charts/dlpg/values.yaml"
+          if [[ -n "$(git status --porcelain --untracked-files=no | grep -v '^[MA]  ' || true)" ]]; then
+            echo "::error::Unexpected changes outside the release file set:"
+            git status --porcelain --untracked-files=no
+            exit 1
+          fi
+          git commit --quiet --file "$message"
+          git tag --annotate "$TAG" --file "$message"
+
+          # All-or-nothing and fast-forward only: if main moved since checkout
+          # (another release, a merge), neither the commit nor the tag lands.
+          git push --atomic origin "HEAD:refs/heads/${TARGET_BRANCH}" "refs/tags/${TAG}"
+          echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+
+      - name: Push chart to quay.io
+        id: chart-push
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PACKAGE: ${{ steps.package.outputs.path }}
+        run: |
+          set -euo pipefail
+          helm push "$PACKAGE" "oci://${CHART_OCI_REPO}"
+          # Read it back: proves the tag is served, and gives the chart digest.
+          # --raw because skopeo's formatted inspect rejects non-image artifacts.
+          manifest="$RUNNER_TEMP/chart-manifest.json"
+          skopeo inspect --raw --retry-times 3 --authfile "$HOME/.docker/config.json" \
+            "docker://${CHART_OCI_REPO}/${CHART_NAME}:${VERSION}" >"$manifest"
+          [[ -s "$manifest" ]] || { echo "::error::${CHART_OCI_REPO}/${CHART_NAME}:${VERSION} is not served after the push"; exit 1; }
+          digest="sha256:$(sha256sum "$manifest" | cut -d' ' -f1)"
+          echo "digest=${digest}" >>"$GITHUB_OUTPUT"
+          # shellcheck disable=SC2016  # literal markdown backticks
+          printf '\nChart digest: `%s`\n' "$digest" >>"$RUNNER_TEMP/release-notes.md"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.ORG_GH_BOT_PAT }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" --repo "$TARGET_REPO" --verify-tag \
+            --title "${CHART_NAME} ${VERSION}" --notes-file "$RUNNER_TEMP/release-notes.md"
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Released ${TAG}"
+            echo
+            cat "$RUNNER_TEMP/release-notes.md"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # Past the git push there is no automatic rollback and a re-run would cut
+      # the NEXT version, so say exactly what is missing.
+      - name: Report partial release
+        if: failure() && steps.git-push.outcome == 'success'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          CHART_PUSH_OUTCOME: ${{ steps.chart-push.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Partial release of ${TAG}"
+            echo
+            echo "The release commit and tag \`${TAG}\` are on \`${TARGET_BRANCH}\`, but a later step failed."
+            echo "Do NOT re-run this workflow for the same release: it would cut the next version."
+            echo
+            if [[ "$CHART_PUSH_OUTCOME" != "success" ]]; then
+              echo "- Chart push to \`oci://${CHART_OCI_REPO}\`: **not confirmed**"
+            else
+              echo "- Chart push to \`oci://${CHART_OCI_REPO}\`: done"
+            fi
+            echo "- GitHub release \`${TAG}\`: check, create by hand if missing"
+            echo
+            echo "Recovery: see \"Releasing > Recovering a partial release\" in \`${CHART_DIR}/README.md\`."
+          } >>"$GITHUB_STEP_SUMMARY"
+          echo "::error::Partial release of ${TAG}: git is tagged but publishing did not finish. See the job summary."
