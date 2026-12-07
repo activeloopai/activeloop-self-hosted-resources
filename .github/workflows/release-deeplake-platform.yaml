@@ -3,6 +3,13 @@
 # commits + tags on main, pushes the chart to quay.io and creates a GitHub
 # release.
 #
+# Which chart, which images, which moving tags and where they are written is
+# defined in .github/release/deeplake-platform.yaml, not here.
+#
+# With `dry-run` everything up to and including packaging runs, then the job
+# stops: no commit, tag, chart push or GitHub release. The planned diff and the
+# packaged chart are attached to the run.
+#
 # Runs manually (workflow_dispatch) or from another repository (workflow_call),
 # e.g. as a job that `needs:` an image build. See "Releasing" in
 # helm/deeplake-platform/README.md for the caller contract.
@@ -19,7 +26,7 @@
 #                             workflow_call it belongs to the CALLER anyway).
 name: Release deeplake-platform chart
 
-run-name: Release deeplake-platform (${{ inputs.version-upgrade }})
+run-name: Release deeplake-platform (${{ inputs.version-upgrade }})${{ inputs.dry-run && ' (dry run)' || '' }}
 
 on:
   workflow_dispatch:
@@ -46,6 +53,10 @@ on:
         description: Pin pg-deeplake-stateless to the current digest of `18`
         type: boolean
         default: false
+      dry-run:
+        description: Stop after packaging. No commit, tag, chart push or GitHub release
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       version-upgrade:
@@ -68,6 +79,10 @@ on:
         description: Pin pg-deeplake-stateless to the current digest of `18`
         type: boolean
         default: false
+      dry-run:
+        description: Stop after packaging. No commit, tag, chart push or GitHub release
+        type: boolean
+        default: false
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN:
         description: 1Password service account token (quay.io credentials)
@@ -77,10 +92,10 @@ on:
         required: true
     outputs:
       version:
-        description: Released chart version, e.g. 0.1.5
+        description: Released chart version, e.g. 0.1.5. With dry-run, the version that would be released
         value: ${{ jobs.release.outputs.version }}
       tag:
-        description: Git tag and GitHub release name, e.g. deeplake-platform-0.1.5
+        description: Git tag and GitHub release name, e.g. deeplake-platform-0.1.5. With dry-run, the tag is not created
         value: ${{ jobs.release.outputs.tag }}
 
 permissions: {}
@@ -109,18 +124,21 @@ jobs:
     env:
       TARGET_REPO: activeloopai/activeloop-self-hosted-resources
       TARGET_BRANCH: main
-      CHART_DIR: helm/deeplake-platform
-      CHART_NAME: deeplake-platform
-      CHART_REGISTRY: quay.io
-      CHART_OCI_REPO: quay.io/activeloopai/charts
+      WORKFLOW_FILE: .github/workflows/release-deeplake-platform.yaml
+      # Chart and image definitions. The "Load release config" step validates
+      # it and exports CHART_DIR, CHART_NAME, CHART_OCI_REPO, CHART_REGISTRY
+      # and IMAGE_REGISTRY from it for the steps that follow.
+      RELEASE_CONFIG: .github/release/deeplake-platform.yaml
       HELM_VERSION: v4.3.3
     defaults:
       run:
         shell: bash
     steps:
       - name: Validate inputs
+        id: validate
         env:
           VERSION_UPGRADE: ${{ inputs.version-upgrade }}
+          DRY_RUN: ${{ inputs.dry-run }}
           HAS_BOT_PAT: ${{ secrets.ORG_GH_BOT_PAT != '' }}
         run: |
           set -euo pipefail
@@ -128,26 +146,170 @@ jobs:
             major|minor|patch) ;;
             *) echo "::error::version-upgrade must be major, minor or patch; got '${VERSION_UPGRADE}'"; exit 1 ;;
           esac
-          # Required for every run; there is no github.token fallback.
+          # Required for every run, dry runs included (it does the checkout);
+          # there is no github.token fallback.
           if [[ "$HAS_BOT_PAT" != "true" ]]; then
             echo "::error::ORG_GH_BOT_PAT is empty in ${GITHUB_REPOSITORY}: it must be visible to this repository and passed by callers (contents:write on ${TARGET_REPO})."
             exit 1
           fi
-          if [[ "$GITHUB_REPOSITORY" == "$TARGET_REPO" && "$GITHUB_REF" != "refs/heads/${TARGET_BRANCH}" ]]; then
-            # The release is always cut from TARGET_BRANCH; running this file
-            # from another ref would release main with unreviewed release logic.
-            echo "::error::Run this workflow from ${TARGET_BRANCH}; got ${GITHUB_REF}."
-            exit 1
+
+          # Under workflow_call the github context is the caller's, so "started
+          # by hand from this file" has to be read off the workflow ref.
+          manual=false
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_WORKFLOW_REF" == "${TARGET_REPO}/${WORKFLOW_FILE}@"* ]]; then
+            manual=true
           fi
 
-      - name: Checkout ${{ env.TARGET_REPO }}@${{ env.TARGET_BRANCH }}
+          ref="$TARGET_BRANCH"
+          if [[ "$GITHUB_REPOSITORY" == "$TARGET_REPO" && "$GITHUB_REF" != "refs/heads/${TARGET_BRANCH}" ]]; then
+            if [[ "$DRY_RUN" != "true" ]]; then
+              # A release is always cut from TARGET_BRANCH; running this file
+              # from another ref would release main with unreviewed release logic.
+              echo "::error::Releases run from ${TARGET_BRANCH} only; got ${GITHUB_REF}. Use dry-run to test another ref."
+              exit 1
+            fi
+            # Manual dry run of a branch: test that branch's chart and config,
+            # the same ref this workflow file was taken from.
+            if [[ "$manual" == "true" ]]; then
+              ref="$GITHUB_REF"
+            fi
+          fi
+          echo "Checking out ${TARGET_REPO}@${ref} (dry-run: ${DRY_RUN}, manual: ${manual})"
+          echo "ref=${ref}" >>"$GITHUB_OUTPUT"
+
+      - name: Checkout chart repository
         uses: actions/checkout@v6.0.2
         with:
           # Explicit on purpose: under workflow_call the defaults are the caller's.
           repository: ${{ env.TARGET_REPO }}
-          ref: ${{ env.TARGET_BRANCH }}
+          ref: ${{ steps.validate.outputs.ref }}
           token: ${{ secrets.ORG_GH_BOT_PAT }}
           fetch-depth: 0
+
+      # Local only. Runs in full even when no app is selected, so a broken
+      # config is caught by the next release of any kind. Emits
+      # $RUNNER_TEMP/plan.tsv: one line per pin, fields separated by 0x1f:
+      # app, input, registry, repository, name, tag, values file,
+      # repository path, tag path, digest path, selected (true|false).
+      - name: Load release config
+        env:
+          UPDATE_DEEPLAKE_UI: ${{ inputs.update-deeplake-ui }}
+          UPDATE_DEEPLAKE_API: ${{ inputs.update-deeplake-api }}
+          UPDATE_PG_PROXY: ${{ inputs.update-pg-proxy }}
+          UPDATE_PG_DEEPLAKE: ${{ inputs.update-pg-deeplake }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error file=${RELEASE_CONFIG}::${RELEASE_CONFIG}: $*"; exit 1; }
+
+          # The workflow's inputs are static (workflow_call cannot take dynamic
+          # ones); this is the one place that ties an input name to its value.
+          known_inputs=(update-deeplake-ui update-deeplake-api update-pg-proxy update-pg-deeplake)
+          input_value() {
+            case "$1" in
+              update-deeplake-ui) echo "$UPDATE_DEEPLAKE_UI" ;;
+              update-deeplake-api) echo "$UPDATE_DEEPLAKE_API" ;;
+              update-pg-proxy) echo "$UPDATE_PG_PROXY" ;;
+              update-pg-deeplake) echo "$UPDATE_PG_DEEPLAKE" ;;
+              *) return 1 ;;
+            esac
+          }
+
+          [[ -f "$RELEASE_CONFIG" ]] || die "file not found"
+          json=$(yq -o=json '.' "$RELEASE_CONFIG") || die "not valid YAML"
+          jq -e 'type == "object" and (.chart | type) == "object" and (.apps | type) == "object" and (.apps | length) > 0' \
+            <<<"$json" >/dev/null || die "needs a 'chart' map and a non-empty 'apps' map"
+
+          # --- chart
+          chart_dir=$(jq -r '.chart.path // "" | tostring' <<<"$json")
+          oci_repo=$(jq -r '.chart.ociRepository // "" | tostring' <<<"$json")
+          [[ "$chart_dir" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ && "$chart_dir" != *..* ]] \
+            || die "chart.path '${chart_dir}' must be a relative path inside the repository"
+          [[ -f "$chart_dir/Chart.yaml" && -f "$chart_dir/values.yaml" ]] \
+            || die "chart.path '${chart_dir}' has no Chart.yaml/values.yaml"
+          [[ "$oci_repo" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$ ]] \
+            || die "chart.ociRepository '${oci_repo}' must look like <registry>/<namespace>, without oci://"
+          chart_name=$(yq '.name' "$chart_dir/Chart.yaml")
+          [[ "$chart_name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "${chart_dir}/Chart.yaml has an unusable name '${chart_name}'"
+          chart_registry=${oci_repo%%/*}
+          image_registry=$(yq '.global.imageRegistry // ""' "$chart_dir/values.yaml")
+          [[ -n "$image_registry" ]] || die "global.imageRegistry is empty in ${chart_dir}/values.yaml"
+          # One set of credentials, one login.
+          [[ "$image_registry" == "$chart_registry" ]] \
+            || die "the chart is pushed to '${chart_registry}' but images come from '${image_registry}'; this workflow logs in to a single registry"
+
+          # --- inputs <-> apps
+          for input in "${known_inputs[@]}"; do
+            input_value "$input" | grep -qxE 'true|false' || die "workflow input ${input} is not a boolean"
+            claims=$(jq --arg i "$input" '[.apps[] | select(.input == $i)] | length' <<<"$json")
+            [[ "$claims" == "1" ]] \
+              || die "workflow input '${input}' must be claimed by exactly one app (apps.<name>.input), found ${claims}"
+          done
+
+          # --- apps and pins
+          rows="$RUNNER_TEMP/plan.rows"
+          plan="$RUNNER_TEMP/plan.tsv"
+          : >"$plan"
+          jq -r '
+            .apps | to_entries[] | .key as $app | .value as $a
+            | (if ($a.pins | type) == "array" and ($a.pins | length) > 0 then $a.pins else [{}] end)[]
+            | [$app, $a.input, $a.registry, $a.repository, (.name // $app), .tag,
+               .values, .repositoryPath, .tagPath, .digestPath]
+            | map(. // "" | tostring) | join("\u001f")' <<<"$json" >"$rows"
+
+          path_re='^(\.[A-Za-z_][A-Za-z0-9_]*)+$'
+          while IFS=$'\x1f' read -r -u 3 app input registry repository name tag values repository_path tag_path digest_path; do
+            at="apps.${app}"
+            [[ "$app" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "app name '${app}' must be lowercase alphanumerics and dashes"
+            selected=$(input_value "$input") \
+              || die "${at}.input: '${input}' is not an input of this workflow (known: ${known_inputs[*]})"
+            [[ "$registry" == "$image_registry" ]] \
+              || die "${at}.registry is '${registry}' but global.imageRegistry in ${chart_dir}/values.yaml is '${image_registry}'. The chart has one registry for all images; there is no per-app registry to release to"
+            [[ "$repository" =~ ^[a-z0-9][a-z0-9._/-]*$ ]] || die "${at}.repository '${repository}' is not an image repository"
+            [[ -n "$tag" ]] || die "${at}.pins is missing or has an entry without 'tag'"
+            at="${at}.pins[tag=${tag}]"
+            [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]] || die "${at}: '${tag}' is not an image tag"
+            [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]*$ ]] || die "${at}.name '${name}' has unsupported characters"
+            [[ "$values" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ && "$values" != *..* && -f "$chart_dir/$values" ]] \
+              || die "${at}.values '${values}' is not a file under ${chart_dir}"
+            for key in repositoryPath tagPath digestPath; do
+              case "$key" in
+                repositoryPath) path=$repository_path ;;
+                tagPath) path=$tag_path ;;
+                *) path=$digest_path ;;
+              esac
+              [[ "$path" =~ $path_re ]] || die "${at}.${key} '${path}' must be a plain yq path like .image.tag"
+              # The workflow rewrites existing scalars in place; it never adds keys.
+              [[ "$(yq "${path} | line" "$chart_dir/$values")" != "0" && "$(yq "${path} | kind" "$chart_dir/$values")" == "scalar" ]] \
+                || die "${at}.${key}: ${path} is not an existing scalar in ${chart_dir}/${values}"
+            done
+            current=$(yq "$repository_path" "$chart_dir/$values")
+            if [[ "$selected" != "true" && "$current" != "$repository" ]]; then
+              echo "::warning file=${RELEASE_CONFIG}::${at}: ${chart_dir}/${values} ${repository_path} is '${current}', config says '${repository}'. It is rewritten the next time ${input} is selected."
+            fi
+            printf '%s\x1f' "$app" "$input" "$registry" "$repository" "$name" "$tag" "$values" \
+              "$repository_path" "$tag_path" "$digest_path" >>"$plan"
+            printf '%s\n' "$selected" >>"$plan"
+          done 3<"$rows"
+
+          # Two pins must not write the same key, and one repository key
+          # cannot be given two different repositories.
+          for field in 9 10; do
+            dup=$(cut -d$'\x1f' -f"7,${field}" "$plan" | sort | uniq -d | tr '\037' ' ' | head -n1)
+            [[ -z "$dup" ]] || die "more than one pin writes to ${dup}"
+          done
+          clash=$(cut -d$'\x1f' -f4,7,8 "$plan" | sort -u | cut -d$'\x1f' -f2,3 | sort | uniq -d | tr '\037' ' ' | head -n1)
+          [[ -z "$clash" ]] || die "pins with different repositories share ${clash}"
+
+          {
+            echo "CHART_DIR=${chart_dir}"
+            echo "CHART_NAME=${chart_name}"
+            echo "CHART_OCI_REPO=${oci_repo}"
+            echo "CHART_REGISTRY=${chart_registry}"
+            echo "IMAGE_REGISTRY=${image_registry}"
+          } >>"$GITHUB_ENV"
+
+          echo "chart: ${chart_dir} (${chart_name}) -> oci://${oci_repo}"
+          awk -F'\037' '{ printf "%-8s %s/%s:%s -> %s\n", ($11 == "true" ? "pin" : "keep"), $3, $4, $6, $7 }' "$plan"
 
       - name: Set up Helm
         uses: azure/setup-helm@v5.1.0
@@ -218,14 +380,10 @@ jobs:
             echo "tag=${tag}"
           } >>"$GITHUB_OUTPUT"
 
-      # Network only, no file edits. Emits $RUNNER_TEMP/pins.tsv, one line per
-      # image to pin: values file, tag path, digest path, image, tag, digest.
+      # Network only, no file edits. Emits $RUNNER_TEMP/pins.tsv, one tab-separated
+      # line per resolved pin: values file, tag path, digest path, image, tag,
+      # digest, repository path, repository, app, name.
       - name: Resolve image digests
-        env:
-          UPDATE_DEEPLAKE_UI: ${{ inputs.update-deeplake-ui }}
-          UPDATE_DEEPLAKE_API: ${{ inputs.update-deeplake-api }}
-          UPDATE_PG_PROXY: ${{ inputs.update-pg-proxy }}
-          UPDATE_PG_DEEPLAKE: ${{ inputs.update-pg-deeplake }}
         run: |
           set -euo pipefail
           die() { echo "::error::$*"; exit 1; }
@@ -235,17 +393,9 @@ jobs:
           raw="$RUNNER_TEMP/manifest.json"
           : >"$pins"
 
-          # Chart-wide default registry; the per-image `registry` keys are empty.
-          registry=$(yq '.global.imageRegistry' "$CHART_DIR/values.yaml")
-          [[ -n "$registry" && "$registry" != "null" ]] || die "global.imageRegistry is empty in values.yaml"
-
-          # resolve <values file> <repository path> <tag path> <digest path> <moving tag>
-          resolve() {
-            local file=$1 repo_path=$2 tag_path=$3 digest_path=$4 tag=$5
-            local repo image digest
-            repo=$(yq "$repo_path" "$CHART_DIR/$file")
-            [[ -n "$repo" && "$repo" != "null" ]] || die "${file}: ${repo_path} is empty"
-            image="${registry}/${repo}"
+          while IFS=$'\x1f' read -r -u 3 app _input registry repository name tag values repository_path tag_path digest_path selected; do
+            [[ "$selected" == "true" ]] || continue
+            image="${registry}/${repository}"
 
             # One fetch: the digest and the platform check below are computed
             # from the same bytes, so a tag moving mid-run cannot split them.
@@ -263,28 +413,12 @@ jobs:
             skopeo inspect --raw --retry-times 3 --authfile "$authfile" "docker://${image}@${digest}" \
               | cmp -s - "$raw" || die "${image}@${digest} does not resolve to the manifest of :${tag}"
 
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$file" "$tag_path" "$digest_path" "$image" "$tag" "$digest" >>"$pins"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$values" "$tag_path" "$digest_path" "$image" "$tag" "$digest" \
+              "$repository_path" "$repository" "$app" "$name" >>"$pins"
             echo "resolved ${image}:${tag} -> ${digest}"
-          }
+          done 3<"$RUNNER_TEMP/plan.tsv"
 
-          if [[ "$UPDATE_DEEPLAKE_UI" == "true" ]]; then
-            resolve charts/deeplake-ui/values.yaml .image.repository .image.tag .image.digest self-hosted
-          fi
-          if [[ "$UPDATE_DEEPLAKE_API" == "true" ]]; then
-            # Three tags of one build. The images carry no build metadata, so
-            # "same build" cannot be verified here; the image pipeline owns it.
-            resolve charts/deeplake-api/values.yaml .image.repository .image.serverTag .image.serverDigest server-self-hosted
-            resolve charts/deeplake-api/values.yaml .image.repository .image.workerTag .image.workerDigest worker-self-hosted
-            resolve charts/deeplake-api/values.yaml .image.repository .image.setupTag .image.setupDigest setup-self-hosted
-          fi
-          if [[ "$UPDATE_PG_PROXY" == "true" ]]; then
-            resolve charts/dlpg/values.yaml .proxy.image.repository .proxy.image.tag .proxy.image.digest latest
-          fi
-          if [[ "$UPDATE_PG_DEEPLAKE" == "true" ]]; then
-            resolve charts/dlpg/values.yaml .pool.image.repository .pool.image.tag .pool.image.digest "18"
-          fi
-
-          [[ -s "$pins" ]] || echo "No component selected: version-bump-only release."
+          [[ -s "$pins" ]] || echo "No app selected: version-bump-only release."
 
       - name: Update chart files
         env:
@@ -301,9 +435,15 @@ jobs:
           set_scalar() {
             local file=$1 path=$2 value=$3 style=${4:-quoted}
             local line key new
-            [[ "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._:-]*$ ]] || die "refusing to write unexpected value '${value}' to ${file} ${path}"
+            [[ "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._:/-]*$ ]] || die "refusing to write unexpected value '${value}' to ${file} ${path}"
             line=$(yq "${path} | line" "$file")
             [[ "$line" =~ ^[1-9][0-9]*$ ]] || die "${file}: ${path} not found"
+            # Already there (and, where it matters, already a string): leave
+            # the line alone so an unchanged value does not show up in the diff.
+            if [[ "$(yq "$path" "$file")" == "$value" ]] \
+              && [[ "$style" == "plain" || "$(yq "${path} | tag" "$file")" == "!!str" ]]; then
+              return 0
+            fi
             key=${path##*.}
             new=$value
             [[ "$style" == "plain" ]] || new="\"${value}\""
@@ -311,8 +451,11 @@ jobs:
             [[ "$(yq "$path" "$file")" == "$value" ]] || die "${file}: failed to set ${path}"
           }
 
-          # Tags are always quoted: an unquoted `18` would reach the template as a number.
-          while IFS=$'\t' read -r file tag_path digest_path _image tag digest; do
+          # The repository comes from the release config too, so the config
+          # stays the single source for what a pin points at. Tags are always
+          # quoted: an unquoted `18` would reach the template as a number.
+          while IFS=$'\t' read -r file tag_path digest_path _image tag digest repository_path repository _app _name; do
+            set_scalar "$CHART_DIR/$file" "$repository_path" "$repository" plain
             set_scalar "$CHART_DIR/$file" "$tag_path" "$tag"
             set_scalar "$CHART_DIR/$file" "$digest_path" "$digest"
           done <"$RUNNER_TEMP/pins.tsv"
@@ -349,7 +492,7 @@ jobs:
               "$out/${name}.yaml" | sort -u >"$out/${name}.images"
             cat "$out/${name}.images"
             local image tag digest ref
-            while IFS=$'\t' read -r _file _tag_path _digest_path image tag digest; do
+            while IFS=$'\t' read -r _file _tag_path _digest_path image tag digest _rest; do
               grep -qxF "${image}:${tag}@${digest}" "$out/${name}.images" \
                 || die "${name}: ${image}:${tag}@${digest} is not rendered"
             done <"$RUNNER_TEMP/pins.tsv"
@@ -416,23 +559,6 @@ jobs:
         run: |
           set -euo pipefail
           notes="$RUNNER_TEMP/release-notes.md"
-          registry=$(yq '.global.imageRegistry' "$CHART_DIR/values.yaml")
-
-          # row <component> <values file> <repository path> <tag path> <digest path>
-          # Reads the released state back from the chart, so components that
-          # were not touched in this run are listed with their existing pin.
-          row() {
-            local component=$1 file=$2 repo tag digest updated=no
-            repo=$(yq "$3" "$CHART_DIR/$file")
-            tag=$(yq "$4" "$CHART_DIR/$file")
-            digest=$(yq "$5" "$CHART_DIR/$file")
-            if awk -F'\t' -v f="$file" -v p="$4" '$1 == f && $2 == p { found = 1 } END { exit !found }' "$RUNNER_TEMP/pins.tsv"; then
-              updated=yes
-            fi
-            if [[ -n "$digest" ]]; then digest="\`${digest}\`"; else digest="not pinned (tag only)"; fi
-            # shellcheck disable=SC2016  # literal markdown backticks
-            printf '| %s | `%s/%s` | `%s` | %s | %s |\n' "$component" "$registry" "$repo" "$tag" "$digest" "$updated"
-          }
 
           {
             echo "Chart \`oci://${CHART_OCI_REPO}/${CHART_NAME}\` version \`${VERSION}\` (previous: \`${PREVIOUS}\`)."
@@ -443,16 +569,68 @@ jobs:
             echo
             echo "| Component | Image | Tag | Digest | Updated in this release |"
             echo "| --- | --- | --- | --- | --- |"
-            row "deeplake-ui" charts/deeplake-ui/values.yaml .image.repository .image.tag .image.digest
-            row "deeplake-api server" charts/deeplake-api/values.yaml .image.repository .image.serverTag .image.serverDigest
-            row "deeplake-api worker" charts/deeplake-api/values.yaml .image.repository .image.workerTag .image.workerDigest
-            row "deeplake-api setup" charts/deeplake-api/values.yaml .image.repository .image.setupTag .image.setupDigest
-            row "pg-proxy" charts/dlpg/values.yaml .proxy.image.repository .proxy.image.tag .proxy.image.digest
-            row "pg-deeplake-stateless" charts/dlpg/values.yaml .pool.image.repository .pool.image.tag .pool.image.digest
+            # Every pin of every app in the release config, read back from the
+            # chart: apps not selected in this run show the pin they already had.
+            while IFS=$'\x1f' read -r -u 3 _app _input _registry _repository name _tag values repository_path tag_path digest_path selected; do
+              repository=$(yq "$repository_path" "$CHART_DIR/$values")
+              tag=$(yq "$tag_path" "$CHART_DIR/$values")
+              digest=$(yq "$digest_path" "$CHART_DIR/$values")
+              updated=no
+              [[ "$selected" != "true" ]] || updated=yes
+              if [[ -n "$digest" ]]; then digest="\`${digest}\`"; else digest="not pinned (tag only)"; fi
+              # shellcheck disable=SC2016  # literal markdown backticks
+              printf '| %s | `%s/%s` | `%s` | %s | %s |\n' "$name" "$IMAGE_REGISTRY" "$repository" "$tag" "$digest" "$updated"
+            done 3<"$RUNNER_TEMP/plan.tsv"
           } >"$notes"
           cat "$notes"
 
+      # A dry run ends here: everything above is local to the runner.
+      - name: "Dry run: summary"
+        if: ${{ inputs.dry-run }}
+        env:
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PACKAGE: ${{ steps.package.outputs.path }}
+          CHECKOUT_REF: ${{ steps.validate.outputs.ref }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/dry-run"
+          mkdir -p "$out"
+          cp "$PACKAGE" "$out/"
+          cp "$RUNNER_TEMP/release-notes.md" "$out/release-notes.md"
+          git --no-pager diff --no-color -- "$CHART_DIR" >"$out/chart.diff"
+          {
+            echo "## DRY RUN: ${TAG} was NOT released"
+            echo
+            echo "Planned chart version: \`${VERSION}\` (current: \`${PREVIOUS}\`). Source: \`${TARGET_REPO}\` at \`${CHECKOUT_REF}\` (\`$(git rev-parse --short HEAD)\`)."
+            echo
+            echo "No commit, tag, chart push or GitHub release was made. The packaged chart and the diff are attached to this run as an artifact."
+            echo
+            echo "### Release notes"
+            echo
+            cat "$out/release-notes.md"
+            echo
+            echo "### Chart changes"
+            echo
+            # Five backticks: the diff context contains three-backtick fences.
+            echo '`````diff'
+            cat "$out/chart.diff"
+            echo '`````'
+          } >>"$GITHUB_STEP_SUMMARY"
+          echo "::notice::Dry run: ${TAG} was not released."
+
+      - name: "Dry run: upload chart and diff"
+        if: ${{ inputs.dry-run }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.version.outputs.tag }}-dry-run
+          path: ${{ runner.temp }}/dry-run/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Commit, tag and push
+        if: ${{ !inputs.dry-run }}
         id: git-push
         env:
           PREVIOUS: ${{ steps.version.outputs.previous }}
@@ -478,9 +656,13 @@ jobs:
             fi
           } >"$message"
 
-          git add -- "$CHART_DIR/Chart.yaml" "$CHART_DIR/README.md" "$CHART_DIR/docs/install.md" \
-            "$CHART_DIR/charts/deeplake-ui/values.yaml" "$CHART_DIR/charts/deeplake-api/values.yaml" \
-            "$CHART_DIR/charts/dlpg/values.yaml"
+          # Exactly the files this run is allowed to change: version files
+          # plus the values files of the pins it resolved.
+          files=("$CHART_DIR/Chart.yaml" "$CHART_DIR/README.md" "$CHART_DIR/docs/install.md")
+          while IFS= read -r values; do
+            files+=("$CHART_DIR/$values")
+          done < <(cut -f1 "$RUNNER_TEMP/pins.tsv" | sort -u)
+          git add -- "${files[@]}"
           if [[ -n "$(git status --porcelain --untracked-files=no | grep -v '^[MA]  ' || true)" ]]; then
             echo "::error::Unexpected changes outside the release file set:"
             git status --porcelain --untracked-files=no
@@ -495,6 +677,7 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
       - name: Push chart to quay.io
+        if: ${{ !inputs.dry-run }}
         id: chart-push
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -514,6 +697,7 @@ jobs:
           printf '\nChart digest: `%s`\n' "$digest" >>"$RUNNER_TEMP/release-notes.md"
 
       - name: Create GitHub release
+        if: ${{ !inputs.dry-run }}
         env:
           GH_TOKEN: ${{ secrets.ORG_GH_BOT_PAT }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -524,6 +708,7 @@ jobs:
             --title "${CHART_NAME} ${VERSION}" --notes-file "$RUNNER_TEMP/release-notes.md"
 
       - name: Summary
+        if: ${{ !inputs.dry-run }}
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |

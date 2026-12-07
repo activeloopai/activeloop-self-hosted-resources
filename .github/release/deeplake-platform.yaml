@@ -1,0 +1,85 @@
+# Source of truth for the release-deeplake-platform workflow: which chart it
+# releases and which images it can pin. Lives outside the chart directory so it
+# is not packaged.
+#
+# chart.path            chart directory, relative to the repository root
+# chart.ociRepository   where the chart is pushed: <registry>/<namespace>
+#
+# apps.<name>.input       workflow input (boolean) that selects the app. The
+#                         workflow's inputs are fixed, so every input must be
+#                         claimed by exactly one app, and an app cannot name an
+#                         input the workflow does not have.
+# apps.<name>.registry    must equal global.imageRegistry in the chart's
+#                         values.yaml: the chart has one registry for all images
+# apps.<name>.repository  image repository, without registry or tag
+# apps.<name>.pins[]      one entry per image reference in the chart:
+#   name            label in the release notes (optional, defaults to the app name)
+#   tag             moving tag whose current digest gets pinned
+#   values          values file to edit, relative to chart.path
+#   repositoryPath  yq paths of existing scalars in that file. On release the
+#   tagPath         workflow writes repository, tag and digest to them.
+#   digestPath
+chart:
+  path: helm/deeplake-platform
+  ociRepository: quay.io/activeloopai/charts
+
+apps:
+  deeplake-ui:
+    input: update-deeplake-ui
+    registry: quay.io
+    repository: activeloopai/deeplake-ui
+    pins:
+      - tag: self-hosted
+        values: charts/deeplake-ui/values.yaml
+        repositoryPath: .image.repository
+        tagPath: .image.tag
+        digestPath: .image.digest
+
+  # One build publishes three tags, one per binary. They must be released
+  # together; nothing in the images lets the workflow verify that they match.
+  deeplake-api:
+    input: update-deeplake-api
+    registry: quay.io
+    repository: activeloopai/deeplake-api
+    pins:
+      - name: deeplake-api server
+        tag: server-self-hosted
+        values: charts/deeplake-api/values.yaml
+        repositoryPath: .image.repository
+        tagPath: .image.serverTag
+        digestPath: .image.serverDigest
+      - name: deeplake-api worker
+        tag: worker-self-hosted
+        values: charts/deeplake-api/values.yaml
+        repositoryPath: .image.repository
+        tagPath: .image.workerTag
+        digestPath: .image.workerDigest
+      - name: deeplake-api setup
+        tag: setup-self-hosted
+        values: charts/deeplake-api/values.yaml
+        repositoryPath: .image.repository
+        tagPath: .image.setupTag
+        digestPath: .image.setupDigest
+
+  pg-proxy:
+    input: update-pg-proxy
+    registry: quay.io
+    repository: activeloopai/pg-proxy
+    pins:
+      - tag: latest
+        values: charts/dlpg/values.yaml
+        repositoryPath: .proxy.image.repository
+        tagPath: .proxy.image.tag
+        digestPath: .proxy.image.digest
+
+  pg-deeplake-stateless:
+    input: update-pg-deeplake
+    registry: quay.io
+    repository: activeloopai/pg-deeplake-stateless
+    pins:
+      # Quoted: an unquoted 18 is a number.
+      - tag: "18"
+        values: charts/dlpg/values.yaml
+        repositoryPath: .pool.image.repository
+        tagPath: .pool.image.tag
+        digestPath: .pool.image.digest

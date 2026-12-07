@@ -327,8 +327,10 @@ Maintainers only. Releases are cut by the
 [`release-deeplake-platform`](../../.github/workflows/release-deeplake-platform.yaml)
 workflow, always from `main`. One run:
 
-1. For each selected component, resolves the digest its moving tag points at
-   right now and writes tag + digest into the subchart `values.yaml`.
+1. For each selected app, resolves the digest its moving tag points at right
+   now and writes repository, tag and digest into the subchart `values.yaml`.
+   Which apps exist, their images and moving tags come from the
+   [release config](#release-config).
 2. Bumps `version` in `Chart.yaml` (`appVersion` is left alone) and the
    `--version` in the install snippets of this file and `docs/install.md`.
 3. Fails if that chart version already exists on quay.io or as a git tag.
@@ -347,9 +349,13 @@ workflow, always from `main`. One run:
 | `update-deeplake-api` | boolean | `false` | Pin `activeloopai/deeplake-api` to the digests of `server-self-hosted`, `worker-self-hosted` and `setup-self-hosted`. |
 | `update-pg-proxy` | boolean | `false` | Pin `activeloopai/pg-proxy` to the digest of `latest`. |
 | `update-pg-deeplake` | boolean | `false` | Pin `activeloopai/pg-deeplake-stateless` to the digest of `18`. |
+| `dry-run` | boolean | `false` | Stop after packaging: nothing is committed, tagged, pushed or released. See [Dry run](#dry-run). |
 
-With no component selected the run is a version-bump-only release. A component
-that is not selected keeps whatever pin it already has.
+The images and tags in this table are the current contents of the release
+config; the config is authoritative.
+
+With no app selected the run is a version-bump-only release. An app that is
+not selected keeps whatever pin it already has.
 
 The digest is whatever the moving tag points at when the job runs, not when it
 was queued. The three `deeplake-api` tags are resolved one after another and
@@ -358,6 +364,77 @@ they belong together: do not release while a `deeplake-api` image build is
 still publishing.
 
 Outputs (for callers): `version` (`0.1.5`) and `tag` (`deeplake-platform-0.1.5`).
+In a dry run they are the planned values; the tag does not exist.
+
+### Release config
+
+[`.github/release/deeplake-platform.yaml`](../../.github/release/deeplake-platform.yaml)
+is the source of truth for what the workflow releases. It sits outside the
+chart directory, so it is not packaged.
+
+```yaml
+chart:
+  path: helm/deeplake-platform               # chart directory
+  ociRepository: quay.io/activeloopai/charts # where the chart is pushed
+apps:
+  deeplake-ui:
+    input: update-deeplake-ui                # workflow input that selects the app
+    registry: quay.io
+    repository: activeloopai/deeplake-ui
+    pins:                                    # one per image reference in the chart
+      - tag: self-hosted                     # moving tag to resolve
+        values: charts/deeplake-ui/values.yaml   # relative to chart.path
+        repositoryPath: .image.repository    # existing keys the workflow rewrites
+        tagPath: .image.tag
+        digestPath: .image.digest
+```
+
+`deeplake-api` has three pins (server, worker, setup), each with its own tag
+and tag/digest keys; an optional `name` per pin labels its row in the release
+notes.
+
+To change a moving tag or an image repository, edit this file; the next
+release that selects the app writes the new values into the chart. Rules the
+workflow enforces on every run, whether or not an app is selected:
+
+- Every workflow input is claimed by exactly one app, and an app cannot name
+  an input the workflow does not have. Inputs are static, so a new app also
+  needs a new input in the workflow file (both triggers) and in its
+  `Load release config` step.
+- `registry` must equal `global.imageRegistry` in the chart's `values.yaml`,
+  and that must be the registry of `chart.ociRepository`. The chart has one
+  registry for all images and the workflow logs in to one.
+- `values` must exist and the three paths must be existing scalar keys in it.
+  The workflow rewrites keys in place and never adds them.
+
+`docker-compose/` is not covered by this workflow or the config.
+
+### Dry run
+
+Set `dry-run` to run everything up to and including `helm package` — config
+validation, the "already released" check, digest resolution, file edits, lint
+and render — and then stop. Nothing is committed, tagged, pushed to quay.io or
+released. The job summary is headed "DRY RUN" and shows the planned version,
+the release-notes table and the chart diff; the packaged chart and the diff are
+attached to the run as an artifact (kept 7 days).
+
+A dry run needs the same secrets as a release, because it pulls manifests from
+quay.io and checks out with the PAT.
+
+A manual dry run may be started from any branch, and then tests that branch:
+its workflow file, release config and chart. Use this to try a change to any
+of them from a pull request:
+
+```bash
+gh workflow run release-deeplake-platform.yaml \
+  --repo activeloopai/activeloop-self-hosted-resources --ref my-branch \
+  -f dry-run=true -f update-deeplake-ui=true
+```
+
+GitHub only offers `workflow_dispatch` for workflows that exist on the default
+branch, so this works once the workflow is on `main`. Real releases are refused
+from any ref but `main`. Called from another repository, a dry run always uses
+`main`.
 
 ### Run manually
 
