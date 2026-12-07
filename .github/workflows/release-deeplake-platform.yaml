@@ -1,13 +1,12 @@
 # Releases the deeplake-platform Helm chart: optionally re-pins component images
 # to the digest their moving tag points at right now, bumps the chart version,
-# commits + tags on main, pushes the chart to quay.io and creates a GitHub
-# release.
+# commits + tags on main and pushes the chart to quay.io.
 #
 # Which chart, which images, which moving tags and where they are written is
 # defined in .github/release/deeplake-platform.yaml, not here.
 #
 # With `dry-run` everything up to and including packaging runs, then the job
-# stops: no commit, tag, chart push or GitHub release. The planned diff and the
+# stops: no commit, tag or chart push. The planned diff and the
 # packaged chart are attached to the run.
 #
 # Runs manually (workflow_dispatch) or from another repository (workflow_call),
@@ -54,7 +53,7 @@ on:
         type: boolean
         default: false
       dry-run:
-        description: Stop after packaging. No commit, tag, chart push or GitHub release
+        description: Stop after packaging. No commit, tag or chart push
         type: boolean
         default: false
   workflow_call:
@@ -80,7 +79,7 @@ on:
         type: boolean
         default: false
       dry-run:
-        description: Stop after packaging. No commit, tag, chart push or GitHub release
+        description: Stop after packaging. No commit, tag or chart push
         type: boolean
         default: false
     secrets:
@@ -95,7 +94,7 @@ on:
         description: Released chart version, e.g. 0.1.5. With dry-run, the version that would be released
         value: ${{ jobs.release.outputs.version }}
       tag:
-        description: Git tag and GitHub release name, e.g. deeplake-platform-0.1.5. With dry-run, the tag is not created
+        description: Git tag, e.g. deeplake-platform-0.1.5. With dry-run, the tag is not created
         value: ${{ jobs.release.outputs.tag }}
 
 permissions: {}
@@ -552,7 +551,7 @@ jobs:
           [[ -s "$package" ]] || { echo "::error::helm package did not produce ${package}"; exit 1; }
           echo "path=${package}" >>"$GITHUB_OUTPUT"
 
-      - name: Write release notes
+      - name: Write image pin table
         env:
           PREVIOUS: ${{ steps.version.outputs.previous }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -605,9 +604,9 @@ jobs:
             echo
             echo "Planned chart version: \`${VERSION}\` (current: \`${PREVIOUS}\`). Source: \`${TARGET_REPO}\` at \`${CHECKOUT_REF}\` (\`$(git rev-parse --short HEAD)\`)."
             echo
-            echo "No commit, tag, chart push or GitHub release was made. The packaged chart and the diff are attached to this run as an artifact."
+            echo "No commit, tag or chart push was made. The packaged chart and the diff are attached to this run as an artifact."
             echo
-            echo "### Release notes"
+            echo "### Image pins"
             echo
             cat "$out/release-notes.md"
             echo
@@ -696,17 +695,6 @@ jobs:
           # shellcheck disable=SC2016  # literal markdown backticks
           printf '\nChart digest: `%s`\n' "$digest" >>"$RUNNER_TEMP/release-notes.md"
 
-      - name: Create GitHub release
-        if: ${{ !inputs.dry-run }}
-        env:
-          GH_TOKEN: ${{ secrets.ORG_GH_BOT_PAT }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          gh release create "$TAG" --repo "$TARGET_REPO" --verify-tag \
-            --title "${CHART_NAME} ${VERSION}" --notes-file "$RUNNER_TEMP/release-notes.md"
-
       - name: Summary
         if: ${{ !inputs.dry-run }}
         env:
@@ -740,7 +728,6 @@ jobs:
             else
               echo "- Chart push to \`oci://${CHART_OCI_REPO}\`: done"
             fi
-            echo "- GitHub release \`${TAG}\`: check, create by hand if missing"
             echo
             echo "Recovery: see \"Releasing > Recovering a partial release\" in \`${CHART_DIR}/README.md\`."
           } >>"$GITHUB_STEP_SUMMARY"

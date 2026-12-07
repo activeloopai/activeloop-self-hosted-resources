@@ -13,7 +13,7 @@
 #                         values.yaml: the chart has one registry for all images
 # apps.<name>.repository  image repository, without registry or tag
 # apps.<name>.pins[]      one entry per image reference in the chart:
-#   name            label in the release notes (optional, defaults to the app name)
+#   name            label in the job summary table (optional, defaults to the app name)
 #   tag             moving tag whose current digest gets pinned
 #   values          values file to edit, relative to chart.path
 #   repositoryPath  yq paths of existing scalars in that file. On release the

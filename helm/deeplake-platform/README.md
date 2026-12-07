@@ -337,8 +337,8 @@ workflow, always from `main`. One run:
 4. Lints and renders the chart (`test/example-values.yaml`, plus each
    `values-*.yaml` on top of it) and checks every pinned image renders by digest.
 5. Commits to `main` and tags `deeplake-platform-<version>` in one atomic push.
-6. Pushes the chart to `oci://quay.io/activeloopai/charts` and creates the
-   GitHub release with the component / tag / digest table.
+6. Pushes the chart to `oci://quay.io/activeloopai/charts`. The component /
+   tag / digest table goes to the job summary and the annotated tag message.
 
 ### Inputs
 
@@ -390,8 +390,8 @@ apps:
 ```
 
 `deeplake-api` has three pins (server, worker, setup), each with its own tag
-and tag/digest keys; an optional `name` per pin labels its row in the release
-notes.
+and tag/digest keys; an optional `name` per pin labels its row in the job
+summary table.
 
 To change a moving tag or an image repository, edit this file; the next
 release that selects the app writes the new values into the chart. Rules the
@@ -413,10 +413,9 @@ workflow enforces on every run, whether or not an app is selected:
 
 Set `dry-run` to run everything up to and including `helm package` — config
 validation, the "already released" check, digest resolution, file edits, lint
-and render — and then stop. Nothing is committed, tagged, pushed to quay.io or
-released. The job summary is headed "DRY RUN" and shows the planned version,
-the release-notes table and the chart diff; the packaged chart and the diff are
-attached to the run as an artifact (kept 7 days).
+and render — and then stop. Nothing is committed, tagged or pushed to quay.io. The
+job summary is headed "DRY RUN" and shows the planned version, the image pin
+table and the chart diff; the packaged chart and the diff are attached to the run as an artifact (kept 7 days).
 
 A dry run needs the same secrets as a release, because it pulls manifests from
 quay.io and checks out with the PAT.
@@ -471,8 +470,8 @@ The calling job needs no extra `permissions:`; the default read-only
 `GITHUB_TOKEN` is enough, because it is never used to write.
 
 `ORG_GH_BOT_PAT` is mandatory. In a called workflow `GITHUB_TOKEN` belongs
-to the calling repository and cannot push to this one, so the commit, tag and
-GitHub release are made with the PAT.
+to the calling repository and cannot push to this one, so the commit and tag
+are pushed with the PAT.
 
 Runs are queued per calling repository only. Two repositories releasing at the
 same moment are not serialized: the slower one fails at the push (step 5,
@@ -483,7 +482,7 @@ nothing published yet) and has to be re-run.
 | Secret | Used for | Needed |
 | --- | --- | --- |
 | `OP_SERVICE_ACCOUNT_TOKEN` | 1Password service account that can read `op://GitHub Actions/registry-creds/quay/QUAY_USERNAME` and `.../QUAY_PASSWORD`. That quay.io account must be able to pull the four component images and push `activeloopai/charts/deeplake-platform`. | Always |
-| `ORG_GH_BOT_PAT` | `contents: write` on this repository: push to `main`, push the tag, create the release. | Always, manual runs included. There is no `GITHUB_TOKEN` fallback. |
+| `ORG_GH_BOT_PAT` | `contents: write` on this repository: push to `main` and push the tag. | Always, manual runs included. There is no `GITHUB_TOKEN` fallback. |
 
 Both are organization secrets and must be made visible to this repository (for
 manual runs) and to every calling repository. If `main` becomes a protected
@@ -495,8 +494,8 @@ authored as `github-actions[bot]`; the PAT's user is the pusher).
 Everything up to the push in step 5 is local, so a failure before it publishes
 nothing: fix the cause and run again.
 
-After that push, the commit and tag are on `main`. If the chart push or the
-GitHub release then fails, do **not** re-run the workflow — it would cut the
+After that push, the commit and tag are on `main`. If the chart push then
+fails, do **not** re-run the workflow — it would cut the
 next version. Finish the release from the tag instead, with the same Helm
 major version the workflow pins (`HELM_VERSION`):
 
@@ -507,11 +506,8 @@ git fetch origin --tags && git checkout "$TAG"
 helm registry login quay.io
 helm package helm/deeplake-platform --destination /tmp/chart
 helm push "/tmp/chart/$TAG.tgz" oci://quay.io/activeloopai/charts
-
-# The annotated tag carries the pinned digests as its message.
-gh release create "$TAG" --verify-tag --title "deeplake-platform ${TAG#deeplake-platform-}" --notes-from-tag
 ```
 
-Skip whichever of the two already succeeded; `helm push` of an existing version
-overwrites the tag on quay.io, so check first
+`helm push` of an existing version overwrites the tag on quay.io, so check
+first that it is really missing
 (`skopeo list-tags docker://quay.io/activeloopai/charts/deeplake-platform`).
