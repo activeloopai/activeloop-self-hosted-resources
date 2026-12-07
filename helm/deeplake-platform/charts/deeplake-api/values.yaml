@@ -7,16 +7,16 @@ image:
   pullPolicy: IfNotPresent
   # Tags are per-binary: the Dockerfile builds cmd/{server,worker,setup} and
   # publishes them as separate tags. All three MUST come from the same build.
-  serverTag: server-v0.57.0-dd29401
-  workerTag: worker-v0.57.0-dd29401
-  setupTag: setup-v0.57.0-dd29401
+  serverTag: "server-v0.57.0-0e69433"
+  workerTag: "worker-v0.57.0-0e69433"
+  setupTag: "setup-v0.57.0-0e69433"
   # Per-binary digests (sha256:...), set by the chart release workflow. When a
   # digest is set the image is pulled by digest and the matching tag above is
   # informational only. Air-gapped mirrors must preserve digests
   # (`skopeo copy --all --preserve-digests`), or clear these and pin tags.
-  serverDigest: ""
-  workerDigest: ""
-  setupDigest: ""
+  serverDigest: "sha256:efd95e4ea51e2138ed27b6af575a00df7bc126ef36328a6782ecff9c5f09decd"
+  workerDigest: "sha256:b12c69d6533b856f9692cd93ba5055c127a99f8694547f9fd9cf8813b23fdc92"
+  setupDigest: "sha256:e1e6a36708fa3ef8ec9b3d38a289388af36f935860e27e8be66665493013c5dd"
 
 server:
   replicaCount: 2

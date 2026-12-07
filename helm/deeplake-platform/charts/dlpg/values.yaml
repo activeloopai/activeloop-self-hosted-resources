@@ -12,7 +12,7 @@ proxy:
     # image is pulled by digest and `tag` is informational only. Air-gapped
     # mirrors must preserve digests (`skopeo copy --all --preserve-digests`),
     # or clear this and pin a tag.
-    digest: ""
+    digest: "sha256:f3ab8601fb88447b6a7ec3de801a5aef7746dc02564b2ce56985998b432c3193"
     pullPolicy: IfNotPresent
 
   # active-active runs every replica as a router with per-org claim Leases.
@@ -64,7 +64,7 @@ pool:
     repository: activeloopai/pg-deeplake-stateless
     tag: 18_4.7.5_a369c290a9ee717869e9310f1bd992eb4281d15b
     # Same contract as proxy.image.digest. Also used by the indexer.
-    digest: ""
+    digest: "sha256:6ffe5543866cbb0ef9f318fbb98007177fe99d9019286fe5539c04ee5acf82f9"
     pullPolicy: IfNotPresent
 
   # emptyDir by design: durability comes from object storage, not the pod.

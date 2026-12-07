@@ -3,12 +3,12 @@ enabled: true
 image:
   registry: ""
   repository: activeloopai/deeplake-ui
-  tag: v0.44.6-1fd41024
+  tag: "v0.44.6-20f34fb3"
   # Digest (sha256:...), set by the chart release workflow. When set, the image
   # is pulled by digest and `tag` is informational only. Air-gapped mirrors must
   # preserve digests (`skopeo copy --all --preserve-digests`), or clear this and
   # pin a tag.
-  digest: ""
+  digest: "sha256:84bb96d49144dd0d52b83da1d99132319f1b5650ff0e6baf2322d234605844ab"
   pullPolicy: IfNotPresent
 
 replicaCount: 2
