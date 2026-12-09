@@ -18,6 +18,14 @@ image:
   workerDigest: "sha256:b12c69d6533b856f9692cd93ba5055c127a99f8694547f9fd9cf8813b23fdc92"
   setupDigest: "sha256:e1e6a36708fa3ef8ec9b3d38a289388af36f935860e27e8be66665493013c5dd"
 
+# -- Number of HTTP proxies in front of the API that append to X-Forwarded-For
+# (TRUSTED_PROXY_HOPS), used to find the client IP. Count layers on the request
+# path, not replicas.
+# Empty -> by ingress class: "gce" 2 (Google's load balancer appends the client
+# IP and its own), anything else 1 (ALB, ingress-nginx, AKS app routing).
+# Add 1 for each extra L7 proxy or CDN in front of the ingress.
+trustedProxyHops: ""
+
 server:
   replicaCount: 2
   resources:

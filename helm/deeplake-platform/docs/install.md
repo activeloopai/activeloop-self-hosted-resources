@@ -210,9 +210,8 @@ kubectl -n $NS create secret docker-registry regcred-quay \
 | `deeplake-fga-token` | `token` | `global.openfga.tokenSecret` |
 | `regcred-quay` | docker config | `global.imagePullSecrets` |
 
-`ORG_DB_ROLE_SECRET` keys the passwords of the per-org, non-superuser database
-logins that user queries run as. It must be at least 32 characters. It can be
-rotated at any time: the API re-keys each org login on its next failed login.
+`ORG_DB_ROLE_SECRET` must be at least 32 characters. It can be rotated at any
+time.
 
 **Upgrading an existing install:** add the key before upgrading to a chart
 whose deeplake-api requires it, or the new pods stay in

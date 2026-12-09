@@ -210,9 +210,16 @@ Operator from Key Vault / Secrets Manager.
 
 ## Notes
 
-- **`deeplake-api-secrets` needs `ORG_DB_ROLE_SECRET`** (32+ chars) for
-  deeplake-api builds that run user queries as per-org, non-superuser database
-  logins. Without it the API pods stay in `CreateContainerConfigError`. Add it
+- **Client IPs in API logs depend on `deeplake-api.trustedProxyHops`.** It is
+  the number of HTTP proxies in front of the API that append to
+  `X-Forwarded-For`, counted as layers, not replicas. The default follows the
+  ingress class: 2 for `gce`, 1 otherwise. Add 1 for each L7 proxy or CDN in
+  front of the ingress. With an L4 load balancer in front of an in-cluster
+  controller (ingress-nginx, AKS app routing), the controller sees the client
+  IP only when its Service uses `externalTrafficPolicy: Local` or PROXY
+  protocol; otherwise logs show node IPs.
+- **`deeplake-api-secrets` needs `ORG_DB_ROLE_SECRET`** (32+ chars).
+  Without it the API pods stay in `CreateContainerConfigError`. Add it
   before upgrading; see [docs/install.md](docs/install.md#3-secrets).
 - **"Ask AI" query suggestion needs `OPENAI_API_KEY`.** Not set by the chart;
   the endpoint 404s without it. Billing endpoints 404 by design.

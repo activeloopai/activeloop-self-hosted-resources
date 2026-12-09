@@ -5,6 +5,8 @@
   value: production
 - name: PORT
   value: "8080"
+- name: TRUSTED_PROXY_HOPS
+  value: {{ include "deeplake-api.trustedProxyHops" . | quote }}
 - name: LOG_LEVEL
   value: {{ $v.logLevel | quote }}
 - name: LOG_FORMAT
@@ -35,8 +37,7 @@
     secretKeyRef:
       name: {{ required "global.secrets.dlpg is required" $g.secrets.dlpg }}
       key: password
-# Keys the passwords of the per-org database logins user queries run as
-# (non-superuser). deeplake-api refuses to start without it. Explicit here,
+# Required by deeplake-api. Explicit here,
 # although envFrom also loads the secret, so a missing key stops the pod with
 # CreateContainerConfigError instead of a crash loop.
 - name: ORG_DB_ROLE_SECRET
@@ -184,4 +185,18 @@
       name: {{ $g.openfga.bootstrap.secretName }}
       key: FGA_AUTHORIZATION_MODEL_ID
 {{- end }}
+{{- end -}}
+
+{{- define "deeplake-api.trustedProxyHops" -}}
+{{- $hops := toString .Values.trustedProxyHops -}}
+{{- if $hops -}}
+{{- if not (regexMatch "^[0-9]+$" $hops) -}}
+{{- fail (printf "deeplake-api.trustedProxyHops must be a non-negative integer, got %q" $hops) -}}
+{{- end -}}
+{{- $hops -}}
+{{- else if eq (include "deeplake.ingressClassName" .) "gce" -}}
+2
+{{- else -}}
+1
+{{- end -}}
 {{- end -}}

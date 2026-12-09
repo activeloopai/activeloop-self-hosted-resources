@@ -156,8 +156,7 @@ global:
   # these before installing. See docs/install.md step 3 for the commands.
   secrets:
     # Keys: JWT_SECRET, DB_PASSWORD, CREDENTIALS_ENCRYPTION_KEY,
-    # ORG_DB_ROLE_SECRET (32+ chars; keys the per-org database logins user
-    # queries run as. The API does not start without it).
+    # ORG_DB_ROLE_SECRET (32+ chars; the API does not start without it).
     # Without CREDENTIALS_ENCRYPTION_KEY the API silently disables managed
     # credentials and repositories, so bring-your-own-cloud storage stops working.
     api: deeplake-api-secrets
