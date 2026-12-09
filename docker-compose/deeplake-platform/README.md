@@ -580,8 +580,12 @@ docker login quay.io   # if the cached credentials have expired
 ./dl-stack.sh start
 ```
 
-**`ORG_DB_ROLE_SECRET`** keys the per-org, non-superuser database logins user
-queries run as. New installs get a generated one. Installs set up with an older
+**Client IPs in API logs** come from `X-Forwarded-For` as set by Caddy, the
+only proxy in front of the API (`TRUSTED_PROXY_HOPS` defaults to 1). If you
+put another HTTP proxy or CDN in front of Caddy, set `TRUSTED_PROXY_HOPS: "2"`
+on `deeplake-api` in `compose.yaml` and add it to Caddy's `trusted_proxies`.
+
+**`ORG_DB_ROLE_SECRET`**: new installs get a generated one. Installs set up with an older
 `dl-stack.sh` don't have it in `compose.yaml`; the API then derives it from
 `DLPG_PASSWORD`, so upgrading needs no change.
 
