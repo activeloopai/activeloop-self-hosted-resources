@@ -580,6 +580,11 @@ docker login quay.io   # if the cached credentials have expired
 ./dl-stack.sh start
 ```
 
+**`ORG_DB_ROLE_SECRET`** keys the per-org, non-superuser database logins user
+queries run as. New installs get a generated one. Installs set up with an older
+`dl-stack.sh` don't have it in `compose.yaml`; the API then derives it from
+`DLPG_PASSWORD`, so upgrading needs no change.
+
 **The authorization model must be upgraded before a `deeplake-api` that needs a
 newer one** (per-workspace roles need the `workspace` relations `admin`,
 `writer` and `viewer`); the new API fails every workspace request against the
