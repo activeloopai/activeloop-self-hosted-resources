@@ -149,3 +149,33 @@ imagePullSecrets:
 {{- printf "http://%s-openfga:8080" (include "deeplake.fullname" .) -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+Internal API (pg-deeplake -> deeplake-api). Context: a chart context (.).
+*/}}
+{{- define "deeplake.internalApiPort" -}}
+{{- $p := toString .Values.global.internalApi.port -}}
+{{- if not (regexMatch "^[0-9]+$" $p) -}}
+{{- fail (printf "global.internalApi.port must be a port number, got %q" $p) -}}
+{{- end -}}
+{{- if has $p (list "8080" (toString .Values.global.api.servicePort)) -}}
+{{- fail "global.internalApi.port must differ from the API HTTP port (8080) and global.api.servicePort" -}}
+{{- end -}}
+{{- $p -}}
+{{- end -}}
+
+{{- define "deeplake.internalApiUrl" -}}
+{{- printf "http://%s.%s.svc.cluster.local:%s" (include "deeplake.componentName" (dict "ctx" . "component" "api-server")) .Release.Namespace (include "deeplake.internalApiPort" .) -}}
+{{- end -}}
+
+{{/*
+secretKeyRef to INTERNAL_API_TOKEN in global.secrets.api. Optional unless
+global.internalApi.authRequired, so installs without the key keep starting.
+*/}}
+{{- define "deeplake.internalApiTokenRef" -}}
+valueFrom:
+  secretKeyRef:
+    name: {{ required "global.secrets.api is required" .Values.global.secrets.api }}
+    key: INTERNAL_API_TOKEN
+    optional: {{ not .Values.global.internalApi.authRequired }}
+{{- end -}}

@@ -183,7 +183,8 @@ kubectl -n $NS create secret generic deeplake-api-secrets \
   --from-literal=DB_PASSWORD='<control-plane db password>' \
   --from-literal=JWT_SECRET='<random 32+ bytes>' \
   --from-literal=CREDENTIALS_ENCRYPTION_KEY='<random 32 bytes, base64>' \
-  --from-literal=ORG_DB_ROLE_SECRET="$(openssl rand -hex 32)"
+  --from-literal=ORG_DB_ROLE_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=INTERNAL_API_TOKEN="$(openssl rand -hex 32)"
 
 kubectl -n $NS create secret generic deeplake-dlpg-superuser \
   --from-literal=password='<pg-deeplake superuser password>'
@@ -204,7 +205,7 @@ kubectl -n $NS create secret docker-registry regcred-quay \
 
 | Secret | Keys | Referenced by |
 |---|---|---|
-| `deeplake-api-secrets` | `DB_PASSWORD`, `JWT_SECRET`, `CREDENTIALS_ENCRYPTION_KEY`, `ORG_DB_ROLE_SECRET` | `global.secrets.api` |
+| `deeplake-api-secrets` | `DB_PASSWORD`, `JWT_SECRET`, `CREDENTIALS_ENCRYPTION_KEY`, `ORG_DB_ROLE_SECRET`, `INTERNAL_API_TOKEN` | `global.secrets.api` |
 | `deeplake-dlpg-superuser` | `password` | `global.secrets.dlpg` |
 | `deeplake-keycloak-admin` | `username`, `password` | `global.keycloak.adminSecret` |
 | `deeplake-fga-token` | `token` | `global.openfga.tokenSecret` |
@@ -221,6 +222,23 @@ whose deeplake-api requires it, or the new pods stay in
 kubectl -n $NS patch secret deeplake-api-secrets --type merge \
   -p "{\"stringData\":{\"ORG_DB_ROLE_SECRET\":\"$(openssl rand -hex 32)\"}}"
 ```
+
+`INTERNAL_API_TOKEN` (32+ characters) is shared by deeplake-api and the
+pg-deeplake pods for the internal API (`global.internalApi`, port 8081).
+Set `global.internalApi.authRequired: true` (step 5) to require it.
+
+**Upgrading an existing install to require it:** add the key, upgrade with
+`authRequired: true`. The API and pg-deeplake pods restart with the token:
+
+```bash
+kubectl -n $NS patch secret deeplake-api-secrets --type merge \
+  -p "{\"stringData\":{\"INTERNAL_API_TOKEN\":\"$(openssl rand -hex 32)\"}}"
+```
+
+Without `authRequired`, an install keeps working whether or not the key is
+present. With it and no key, the new pods stay in `CreateContainerConfigError`
+(the old ones keep serving). To rotate the token, patch the key and restart
+the API and pg-deeplake pods together.
 
 `deeplake-openfga-ids` is created for you by the bootstrap Job — do not create
 it by hand.
@@ -320,6 +338,9 @@ global:
   openfga:
     enabled: true
     tokenSecret: deeplake-fga-token                  # Secret with key `token`
+
+  internalApi:
+    authRequired: true                               # needs INTERNAL_API_TOKEN (step 3)
 ```
 
 Two things are easy to miss with the bundled Postgres: `global.database.host`

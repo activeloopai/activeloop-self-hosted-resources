@@ -589,6 +589,25 @@ on `deeplake-api` in `compose.yaml` and add it to Caddy's `trusted_proxies`.
 `dl-stack.sh` don't have it in `compose.yaml`; the API then derives it from
 `DLPG_PASSWORD`, so upgrading needs no change.
 
+**Internal API token**: pg-deeplake reaches `deeplake-api` on port 8081 with a
+shared token. New installs get a generated `DEEPLAKE_INTERNAL_API_TOKEN`.
+Installs set up with an older `dl-stack.sh` keep working unchanged. To turn it
+on for one, in `compose.yaml` add to `deeplake-api`, `deeplake-worker` and
+`deeplake-setup` under `environment`:
+
+```yaml
+      - INTERNAL_LISTEN_ADDR=:8081
+      - INTERNAL_API_TOKEN=<token>
+      - INTERNAL_AUTH_REQUIRED=true
+      - INTERNAL_ROUTES_ON_PUBLIC_PORT=false
+```
+
+and in every `deeplake-stateless-N` and `deeplake-indexer` service, set
+`DEEPLAKE_API_URL=http://deeplake-api:8081` and add
+`DEEPLAKE_API_INTERNAL_TOKEN=<token>`, using the same token
+(`tr -dc 'A-Za-z0-9' </dev/urandom | head -c 64`). Then `./dl-stack.sh pull`
+and `./dl-stack.sh start`.
+
 **The authorization model must be upgraded before a `deeplake-api` that needs a
 newer one** (per-workspace roles need the `workspace` relations `admin`,
 `writer` and `viewer`); the new API fails every workspace request against the

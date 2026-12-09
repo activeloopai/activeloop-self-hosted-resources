@@ -221,6 +221,10 @@ Operator from Key Vault / Secrets Manager.
 - **`deeplake-api-secrets` needs `ORG_DB_ROLE_SECRET`** (32+ chars).
   Without it the API pods stay in `CreateContainerConfigError`. Add it
   before upgrading; see [docs/install.md](docs/install.md#3-secrets).
+- **Set `global.internalApi.authRequired: true`** after adding
+  `INTERNAL_API_TOKEN` (32+ chars) to `deeplake-api-secrets`. It is off by
+  default so upgrades without the key keep working; see
+  [docs/install.md](docs/install.md#3-secrets).
 - **"Ask AI" query suggestion needs `OPENAI_API_KEY`.** Not set by the chart;
   the endpoint 404s without it. Billing endpoints 404 by design.
 - **The OpenFGA model ships with the chart and is applied on every upgrade.**

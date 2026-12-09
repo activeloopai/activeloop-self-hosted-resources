@@ -52,5 +52,11 @@ WARNING: workload identity is disabled. Pods will fall back to static
 credentials from the secret named in global.secrets.api. Acceptable for a
 trial; do not run production this way.
 {{- end }}
+{{- if not .Values.global.internalApi.authRequired }}
+
+WARNING: global.internalApi.authRequired is false. Add INTERNAL_API_TOKEN to
+the secret named in global.secrets.api and set it to true; see
+docs/install.md step 3.
+{{- end }}
 
 Setup guide: docs/install.md

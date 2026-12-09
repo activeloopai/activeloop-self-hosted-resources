@@ -1577,6 +1577,7 @@ gen_vars() {
   DEEPLAKE_JWT_KEY="$(cat /dev/urandom | tr -dc 'A-Za-z0-9/' | head -c 64)"
   DEEPLAKE_CREDS_KEY="$(cat /dev/urandom | tr -dc 'A-Za-z0-9/' | head -c 64)"
   DEEPLAKE_ORG_DB_ROLE_SECRET="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 64)"
+  DEEPLAKE_INTERNAL_API_TOKEN="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 64)"
   PG_ROOT_PASSWORD="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 20)"
   PG_DEEPLAKE_PASSWORD="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 20)"
   PG_KEYCLOAK_PASSWORD="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 20)"
@@ -1609,6 +1610,7 @@ gen_vars() {
     DEEPLAKE_JWT_KEY \
     DEEPLAKE_CREDS_KEY \
     DEEPLAKE_ORG_DB_ROLE_SECRET \
+    DEEPLAKE_INTERNAL_API_TOKEN \
     OPENFGA_AUTH_KEY \
     KEYCLOAK_ADMIN_PASSWORD \
     BASE_HOST \
