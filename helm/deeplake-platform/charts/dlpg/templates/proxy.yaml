@@ -132,6 +132,9 @@ spec:
             - name: DEEPLAKE_CANARY_ORGS
               value: {{ $v.pool.canary.orgs | quote }}
             {{- end }}
+            {{- with $v.proxy.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           resources:
             {{- toYaml $v.proxy.resources | nindent 12 }}
           readinessProbe:
@@ -141,6 +144,10 @@ spec:
             initialDelaySeconds: 2
             periodSeconds: 5
             failureThreshold: 3
+          {{- if $v.proxy.livenessProbe }}
+          livenessProbe:
+            {{- toYaml $v.proxy.livenessProbe | nindent 12 }}
+          {{- else }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -148,6 +155,7 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 10
             failureThreshold: 3
+          {{- end }}
       {{- with $v.proxy.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
