@@ -18,6 +18,15 @@ proxy:
   # active-active runs every replica as a router with per-org claim Leases.
   mode: active-active
 
+  # Extra env for the proxy container, e.g. RELAY_IDLE_TIMEOUT (default 5m)
+  # when deeplake-api keeps warm connections (ORG_POOL_WARM_DATABASES).
+  extraEnv: []
+
+  # Replaces the default /healthz liveness probe when set. /healthz reports
+  # "stuck" after 5m without a new connection while relays are active, which
+  # restarts the proxy under a warm connection pool.
+  livenessProbe: {}
+
   # SDK clients connect to postgres over the wire protocol, so reaching them
   # from outside the cluster needs an L4 address, not the shared Ingress.
   # Set global.dlpgExternalHost to the address clients should be handed.
