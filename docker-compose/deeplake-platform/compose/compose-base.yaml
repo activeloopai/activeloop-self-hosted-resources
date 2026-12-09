@@ -34,6 +34,7 @@ x-deeplake-api-env: &deeplake-api-env
     SHARED_DLPG_PASSWORD: ${DLPG_PASSWORD}
     SHARED_DLPG_PORT: "5432"
     SHARED_DLPG_USER: postgres
+    ORG_DB_ROLE_SECRET: ${DEEPLAKE_ORG_DB_ROLE_SECRET}
 x-deeplake-env: &deeplake-env
   environment:
     PGDATA: /var/lib/postgresql/data

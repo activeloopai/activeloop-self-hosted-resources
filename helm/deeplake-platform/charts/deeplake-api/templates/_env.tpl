@@ -35,6 +35,15 @@
     secretKeyRef:
       name: {{ required "global.secrets.dlpg is required" $g.secrets.dlpg }}
       key: password
+# Keys the passwords of the per-org database logins user queries run as
+# (non-superuser). deeplake-api refuses to start without it. Explicit here,
+# although envFrom also loads the secret, so a missing key stops the pod with
+# CreateContainerConfigError instead of a crash loop.
+- name: ORG_DB_ROLE_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "global.secrets.api is required" $g.secrets.api }}
+      key: ORG_DB_ROLE_SECRET
 - name: SHARED_DLPG_SSLMODE
   value: {{ ternary "require" "disable" $g.dlpg.tls.enabled | quote }}
 {{- if $g.dlpgExternalHost }}

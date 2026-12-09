@@ -182,7 +182,8 @@ kubectl create namespace $NS
 kubectl -n $NS create secret generic deeplake-api-secrets \
   --from-literal=DB_PASSWORD='<control-plane db password>' \
   --from-literal=JWT_SECRET='<random 32+ bytes>' \
-  --from-literal=CREDENTIALS_ENCRYPTION_KEY='<random 32 bytes, base64>'
+  --from-literal=CREDENTIALS_ENCRYPTION_KEY='<random 32 bytes, base64>' \
+  --from-literal=ORG_DB_ROLE_SECRET="$(openssl rand -hex 32)"
 
 kubectl -n $NS create secret generic deeplake-dlpg-superuser \
   --from-literal=password='<pg-deeplake superuser password>'
@@ -203,11 +204,24 @@ kubectl -n $NS create secret docker-registry regcred-quay \
 
 | Secret | Keys | Referenced by |
 |---|---|---|
-| `deeplake-api-secrets` | `DB_PASSWORD`, `JWT_SECRET`, `CREDENTIALS_ENCRYPTION_KEY` | `global.secrets.api` |
+| `deeplake-api-secrets` | `DB_PASSWORD`, `JWT_SECRET`, `CREDENTIALS_ENCRYPTION_KEY`, `ORG_DB_ROLE_SECRET` | `global.secrets.api` |
 | `deeplake-dlpg-superuser` | `password` | `global.secrets.dlpg` |
 | `deeplake-keycloak-admin` | `username`, `password` | `global.keycloak.adminSecret` |
 | `deeplake-fga-token` | `token` | `global.openfga.tokenSecret` |
 | `regcred-quay` | docker config | `global.imagePullSecrets` |
+
+`ORG_DB_ROLE_SECRET` keys the passwords of the per-org, non-superuser database
+logins that user queries run as. It must be at least 32 characters. It can be
+rotated at any time: the API re-keys each org login on its next failed login.
+
+**Upgrading an existing install:** add the key before upgrading to a chart
+whose deeplake-api requires it, or the new pods stay in
+`CreateContainerConfigError` (the old ones keep serving):
+
+```bash
+kubectl -n $NS patch secret deeplake-api-secrets --type merge \
+  -p "{\"stringData\":{\"ORG_DB_ROLE_SECRET\":\"$(openssl rand -hex 32)\"}}"
+```
 
 `deeplake-openfga-ids` is created for you by the bootstrap Job — do not create
 it by hand.
