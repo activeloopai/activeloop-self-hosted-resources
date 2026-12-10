@@ -181,7 +181,7 @@
 - name: INTERNAL_AUTH_REQUIRED
   value: {{ $ia.authRequired | quote }}
 - name: INTERNAL_ROUTES_ON_PUBLIC_PORT
-  value: {{ not $ia.authRequired | quote }}
+  value: {{ $ia.routesOnPublicPort | default false | quote }}
 {{- end -}}
 
 {{- define "deeplake-api.fgaEnv" -}}

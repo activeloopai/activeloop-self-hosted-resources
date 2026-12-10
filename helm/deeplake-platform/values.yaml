@@ -170,14 +170,17 @@ global:
 
   # -- Internal API between pg-deeplake and deeplake-api, on its own port.
   # pg-deeplake always uses this port. The token is INTERNAL_API_TOKEN in
-  # `secrets.api`; when the key is present both sides use it.
+  # `secrets.api` (32+ characters after trimming whitespace).
   internalApi:
     port: 8081
-    # Require the token, and serve the internal API only on `port`. Needs
-    # INTERNAL_API_TOKEN in `secrets.api` (pods do not start without it when
-    # true). Off by default so upgrading an install without the key keeps
-    # working; see docs/install.md step 3. Turn it on for production.
-    authRequired: false
+    # Require the token on the internal API. Needs INTERNAL_API_TOKEN in
+    # `secrets.api`: the API and pg-deeplake pods do not start without it.
+    # See docs/install.md step 3.
+    authRequired: true
+    # Also serve the internal API on the HTTP port (8080), which the ingress
+    # routes, for pg-deeplake pods from an older release during an upgrade.
+    # Temporary upgrade aid only; keep false. See docs/install.md step 3.
+    routesOnPublicPort: false
     # NetworkPolicy: `port` is reachable only from pg-deeplake pods. The API
     # HTTP port is not restricted. Needs a CNI that enforces NetworkPolicy.
     networkPolicy:

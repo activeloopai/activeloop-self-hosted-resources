@@ -170,7 +170,7 @@ Internal API (pg-deeplake -> deeplake-api). Context: a chart context (.).
 
 {{/*
 secretKeyRef to INTERNAL_API_TOKEN in global.secrets.api. Optional unless
-global.internalApi.authRequired, so installs without the key keep starting.
+global.internalApi.authRequired.
 */}}
 {{- define "deeplake.internalApiTokenRef" -}}
 valueFrom:
@@ -178,4 +178,24 @@ valueFrom:
     name: {{ required "global.secrets.api is required" .Values.global.secrets.api }}
     key: INTERNAL_API_TOKEN
     optional: {{ not .Values.global.internalApi.authRequired }}
+{{- end -}}
+
+{{/*
+Checks INTERNAL_API_TOKEN when the Secret is readable at render time (helm
+install/upgrade against a cluster). helm template and dry runs without a
+cluster cannot read it and skip the check; the API then fails at startup.
+*/}}
+{{- define "deeplake.validateInternalApi" -}}
+{{- $name := required "global.secrets.api is required" .Values.global.secrets.api -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace $name -}}
+{{- if $secret -}}
+{{- $raw := index ($secret.data | default dict) "INTERNAL_API_TOKEN" | default "" -}}
+{{- if $raw -}}
+{{- if lt (len (trim (b64dec $raw))) 32 -}}
+{{- fail (printf "INTERNAL_API_TOKEN in Secret %s must be at least 32 characters" $name) -}}
+{{- end -}}
+{{- else if .Values.global.internalApi.authRequired -}}
+{{- fail (printf "global.internalApi.authRequired is true, but Secret %s has no INTERNAL_API_TOKEN (32+ characters); see docs/install.md step 3" $name) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}

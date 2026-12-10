@@ -36,7 +36,7 @@ x-deeplake-api-env: &deeplake-api-env
     SHARED_DLPG_USER: postgres
     ORG_DB_ROLE_SECRET: ${DEEPLAKE_ORG_DB_ROLE_SECRET}
     INTERNAL_LISTEN_ADDR: ":8081"
-    INTERNAL_API_TOKEN: ${DEEPLAKE_INTERNAL_API_TOKEN}
+    INTERNAL_API_TOKEN: ${DEEPLAKE_INTERNAL_API_TOKEN:?not set, download the current dl-stack.sh, see its README}
     INTERNAL_AUTH_REQUIRED: "true"
     INTERNAL_ROUTES_ON_PUBLIC_PORT: "false"
 x-deeplake-env: &deeplake-env
@@ -45,7 +45,7 @@ x-deeplake-env: &deeplake-env
     POSTGRES_PASSWORD: ${DLPG_PASSWORD}
     POSTGRES_USER: postgres
     DEEPLAKE_API_URL: http://deeplake-api:8081
-    DEEPLAKE_API_INTERNAL_TOKEN: ${DEEPLAKE_INTERNAL_API_TOKEN}
+    DEEPLAKE_API_INTERNAL_TOKEN: ${DEEPLAKE_INTERNAL_API_TOKEN:?not set, download the current dl-stack.sh, see its README}
     DEEPLAKE_SNAPSHOT_RESTORE_ON_CLAIM: "1"
     DEEPLAKE_DATASET_WAL: "1"
 x-deeplake-stateless: &deeplake-stateless
@@ -347,6 +347,8 @@ configs:
 
       api.${BASE_HOST} {
       	tls /certs/fullchain.pem /certs/privkey.pem
+      	@internal path /internal /internal/*
+      	respond @internal 404
       	reverse_proxy deeplake-api:8080
       }
 

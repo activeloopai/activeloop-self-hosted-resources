@@ -42,6 +42,9 @@ spec:
                   number: {{ (index .Values "deeplake-ui").service.port }}
     {{- end }}
     {{- if (index .Values "deeplake-api").enabled }}
+    {{- /* HTTP port only. The internal API port (global.internalApi.port) is
+    never routed; the HTTP port serves /internal only while
+    global.internalApi.routesOnPublicPort is true. */}}
     - host: {{ printf "api.%s" $g.domain | quote }}
       http:
         paths:
