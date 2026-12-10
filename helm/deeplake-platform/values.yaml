@@ -156,7 +156,8 @@ global:
   # these before installing. See docs/install.md step 3 for the commands.
   secrets:
     # Keys: JWT_SECRET, DB_PASSWORD, CREDENTIALS_ENCRYPTION_KEY,
-    # ORG_DB_ROLE_SECRET (32+ chars; the API does not start without it).
+    # ORG_DB_ROLE_SECRET (32+ chars; the API does not start without it),
+    # INTERNAL_API_TOKEN (32+ chars; see `internalApi` below).
     # Without CREDENTIALS_ENCRYPTION_KEY the API silently disables managed
     # credentials and repositories, so bring-your-own-cloud storage stops working.
     api: deeplake-api-secrets
@@ -166,6 +167,24 @@ global:
   # -- API service port. Under `global` because the dlpg pool pods need it too.
   api:
     servicePort: 80
+
+  # -- Internal API between pg-deeplake and deeplake-api, on its own port.
+  # pg-deeplake always uses this port. The token is INTERNAL_API_TOKEN in
+  # `secrets.api` (32+ characters after trimming whitespace).
+  internalApi:
+    port: 8081
+    # Require the token on the internal API. Needs INTERNAL_API_TOKEN in
+    # `secrets.api`: the API and pg-deeplake pods do not start without it.
+    # See docs/install.md step 3.
+    authRequired: true
+    # Also serve the internal API on the HTTP port (8080), which the ingress
+    # routes, for pg-deeplake pods from an older release during an upgrade.
+    # Temporary upgrade aid only; keep false. See docs/install.md step 3.
+    routesOnPublicPort: false
+    # NetworkPolicy: `port` is reachable only from pg-deeplake pods. The API
+    # HTTP port is not restricted. Needs a CNI that enforces NetworkPolicy.
+    networkPolicy:
+      enabled: true
 
   # -- pg-deeplake wire TLS. Off by default because it needs a certificate;
   # while off, SDK clients are told sslmode=disable, because pg-proxy genuinely

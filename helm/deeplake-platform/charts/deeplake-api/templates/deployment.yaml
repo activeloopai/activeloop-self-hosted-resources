@@ -50,10 +50,16 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            - name: internal
+              containerPort: {{ include "deeplake.internalApiPort" $ }}
+              protocol: TCP
           {{- end }}
           env:
             {{- include "deeplake-api.env" $ | nindent 12 }}
             {{- include "deeplake-api.fgaEnv" $ | nindent 12 }}
+            {{- if $isServer }}
+            {{- include "deeplake-api.internalApiEnv" $ | nindent 12 }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ required "global.secrets.api is required" $g.secrets.api }}

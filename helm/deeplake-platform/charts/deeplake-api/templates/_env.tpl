@@ -171,6 +171,19 @@
 {{- end }}
 {{- end -}}
 
+{{- define "deeplake-api.internalApiEnv" -}}
+{{- $ia := .Values.global.internalApi -}}
+# Internal API listener (pg-deeplake). See global.internalApi.
+- name: INTERNAL_LISTEN_ADDR
+  value: {{ printf ":%s" (include "deeplake.internalApiPort" .) | quote }}
+- name: INTERNAL_API_TOKEN
+  {{- include "deeplake.internalApiTokenRef" . | nindent 2 }}
+- name: INTERNAL_AUTH_REQUIRED
+  value: {{ $ia.authRequired | quote }}
+- name: INTERNAL_ROUTES_ON_PUBLIC_PORT
+  value: {{ $ia.routesOnPublicPort | default false | quote }}
+{{- end -}}
+
 {{- define "deeplake-api.fgaEnv" -}}
 {{- $g := .Values.global -}}
 {{- if $g.openfga.bootstrap.enabled }}

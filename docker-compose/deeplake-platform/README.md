@@ -468,6 +468,7 @@ To create users from the command line instead, see [Adding users](#adding-users)
 | `./dl-stack.sh scale N` | Run N `deeplake-stateless` nodes; applies immediately if the stack is up. Scaling **down deletes** the removed nodes' volumes |
 | `./dl-stack.sh set-tag SERVICE TAG` | Point one service at a different image tag in the rendered compose file, e.g. `./dl-stack.sh set-tag pg-proxy 1.2.3`. If the service is running it is recreated on the new image right away (pulled if needed), otherwise the tag applies on the next `start`. Naming any `deeplake-stateless-N` or `deeplake-indexer` retags all of them together, since they must run the same image |
 | `./dl-stack.sh upgrade-fga` | Write the OpenFGA authorization model this script ships to the existing store, replace the model id in the rendered compose file and recreate the running services that read it (`deeplake-api`, `deeplake-worker`). Idempotent: does nothing when the model is already current. `start` runs it automatically when the model is stale |
+| `./dl-stack.sh upgrade-internal-api` | For an install set up with an older `dl-stack.sh`: generate the internal API token, point pg-deeplake at port 8081 with it, and recreate the running services that use it. Idempotent. See [Upgrading and re-running setup](#upgrading-and-re-running-setup) |
 | `./dl-stack.sh keycloak-reconcile` | Apply the Keycloak realm settings this script ships to the running realm, which the realm import skips once the realm exists. Today: the `identity-provider` claim mapper. Idempotent: creates what is missing, replaces what differs, otherwise changes nothing. `start` runs it too. See [SSO users and the identity_provider claim](#sso-users-and-the-identity_provider-claim) |
 | `./dl-stack.sh destroy` | `compose down -v` - **deletes all data** - and removes the rendered config. Prompts for confirmation |
 | `./dl-stack.sh pull` | Pull the images the stack runs. Recreating the containers on them is `start`'s job |
@@ -588,6 +589,32 @@ on `deeplake-api` in `compose.yaml` and add it to Caddy's `trusted_proxies`.
 **`ORG_DB_ROLE_SECRET`**: new installs get a generated one. Installs set up with an older
 `dl-stack.sh` don't have it in `compose.yaml`; the API then derives it from
 `DLPG_PASSWORD`, so upgrading needs no change.
+
+**Internal API port and token.** pg-deeplake calls `deeplake-api`'s internal
+API on port 8081 with a shared token (`INTERNAL_API_TOKEN` on the API side,
+`DEEPLAKE_API_INTERNAL_TOKEN` on pg-deeplake, at least 32 characters). The
+token is required, the API's public port (8080, behind Caddy) does not serve
+`/internal`, and Caddy answers `/internal` with 404. `setup` generates the
+token. These are the same defaults as the Helm chart.
+
+`compose.yaml` is rendered once by `setup`, so an install set up with an older
+`dl-stack.sh` keeps its old settings. To adopt the internal port and token,
+download the current `dl-stack.sh`, then:
+
+```sh
+./dl-stack.sh pull                  # a deeplake-api image that listens on 8081
+./dl-stack.sh upgrade-internal-api  # generates the token, edits compose.yaml, recreates the running services
+```
+
+`upgrade-internal-api` adds the settings to `deeplake-api`, `deeplake-worker`,
+`deeplake-setup`, every `deeplake-stateless-N` and `deeplake-indexer`, adds the
+Caddy rule and recreates the running ones together. Queries that need the API
+fail for the few seconds this takes. It is idempotent and keeps an existing
+token. `start` prints a warning while `compose.yaml` has no token.
+
+To rotate the token, replace its value everywhere in `compose.yaml` (same value
+for every service) and run `./dl-stack.sh restart`. The API and pg-deeplake
+have to restart together.
 
 **The authorization model must be upgraded before a `deeplake-api` that needs a
 newer one** (per-workspace roles need the `workspace` relations `admin`,
@@ -717,6 +744,10 @@ provider, when offboarding.
   check `./dl-stack.sh status keycloak`, then run `./dl-stack.sh keycloak-reconcile`,
   or apply the mapper by hand (see
   [SSO users and the identity_provider claim](#sso-users-and-the-identity_provider-claim)).
+* **`required variable DEEPLAKE_INTERNAL_API_TOKEN is missing a value`** -
+  `setup` ran with an older `dl-stack.sh` against the current compose
+  template. Nothing was started. Download the current `dl-stack.sh`, remove
+  `~/.local/deeplake/compose.yaml` and run `./dl-stack.sh setup` again.
 * **Logs** - `docker compose -f ~/.local/deeplake/compose.yaml logs -f <service>`.
 * **Login works but the API rejects tokens** - confirm `BASE_HOST` matches the
   hostname you're actually browsing; the realm's audience mapper and redirect

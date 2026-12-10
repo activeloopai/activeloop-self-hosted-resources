@@ -1215,6 +1215,9 @@ $0: manage local deeplake stack
            OpenFGA store, point the compose file at it and recreate the services
            that use it. run it before rolling out a deeplake-api that needs a
            newer model, '$0 start' does it automatically when the model is stale
+  upgrade-internal-api: for a stack set up by an older dl-stack.sh, generate the
+           internal API token, move pg-deeplake to the internal API port (8081)
+           and recreate the running services that use it. run '$0 pull' first
   creds: print the credentials and endpoints setup printed at the end, read
          back from the rendered compose file
   keycloak-reconcile: apply the realm settings this script ships to the running
@@ -1577,6 +1580,7 @@ gen_vars() {
   DEEPLAKE_JWT_KEY="$(cat /dev/urandom | tr -dc 'A-Za-z0-9/' | head -c 64)"
   DEEPLAKE_CREDS_KEY="$(cat /dev/urandom | tr -dc 'A-Za-z0-9/' | head -c 64)"
   DEEPLAKE_ORG_DB_ROLE_SECRET="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 64)"
+  DEEPLAKE_INTERNAL_API_TOKEN="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 64)"
   PG_ROOT_PASSWORD="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 20)"
   PG_DEEPLAKE_PASSWORD="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 20)"
   PG_KEYCLOAK_PASSWORD="$(cat /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 20)"
@@ -1609,6 +1613,7 @@ gen_vars() {
     DEEPLAKE_JWT_KEY \
     DEEPLAKE_CREDS_KEY \
     DEEPLAKE_ORG_DB_ROLE_SECRET \
+    DEEPLAKE_INTERNAL_API_TOKEN \
     OPENFGA_AUTH_KEY \
     KEYCLOAK_ADMIN_PASSWORD \
     BASE_HOST \
@@ -1672,6 +1677,17 @@ fetch_template() {
     echo "[ERROR] failed to fetch ${1} for storage type '${STORAGE_TYPE}'"
     exit 1
   fi
+  # ${NAME:?message} marks a value this script has to supply. envsubst leaves
+  # that form alone, so a script too old to know NAME renders it as is and
+  # compose stops on it with the message instead of starting without a value
+  local name
+  for name in $(grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*:\?' <<<"${template}" | sed 's/^..//;s/..$//' | sort -u); do
+    if [ -z "${!name}" ]; then
+      echo "[ERROR] ${1} needs ${name}, which this script did not set" 1>&2
+      exit 1
+    fi
+  done
+  template="$(sed -E 's/\$\{([A-Za-z_][A-Za-z0-9_]*):\?[^}]*\}/${\1}/g' <<<"${template}")"
   printf '%s\n' "${template}" | envsubst >"${2}"
   chmod 600 "${2}"
 }
@@ -2158,6 +2174,89 @@ upgrade_fga() {
   fi
 }
 
+upgrade_internal_api() {
+  # brings a compose file rendered by an older dl-stack.sh in line with the
+  # current template: deeplake-api, deeplake-worker and deeplake-setup get the
+  # internal API listener and token, the pg-deeplake services call it on port
+  # 8081 with the token, and caddy answers /internal with 404. the change is an
+  # overlay merged by compose, like setup merges the storage overlay.
+  # idempotent: an existing token of 32+ characters is kept
+  local token tmp overlay svc name
+  local api_svcs=() pg_svcs=() changed=() running=()
+  if ! [ -f "${CONFIG_DIR}/compose.yaml" ]; then
+    echo "[ERROR] nothing to upgrade, ${CONFIG_DIR}/compose.yaml does not exist, run ./dl-stack.sh setup first" 1>&2
+    exit 1
+  fi
+  check_prerequisites
+  token="$(compose_values INTERNAL_API_TOKEN)"
+  if [ "$(printf '%s\n' "${token}" | wc -l)" -ne 1 ] || ! [[ "${token}" =~ ^[A-Za-z0-9]{32,}$ ]]; then
+    token="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 64)"
+  fi
+  for svc in deeplake-api deeplake-worker deeplake-setup; do
+    grep -qx "  ${svc}:" "${CONFIG_DIR}/compose.yaml" && api_svcs+=("${svc}")
+  done
+  mapfile -t pg_svcs < <(grep -oE '^  deeplake-(stateless-[0-9]+|indexer):$' "${CONFIG_DIR}/compose.yaml" | tr -d ' :')
+  if [ "${#api_svcs[@]}" -eq 0 ] || [ "${#pg_svcs[@]}" -eq 0 ]; then
+    echo "[ERROR] cannot find the deeplake-api and pg-deeplake services in ${CONFIG_DIR}/compose.yaml" 1>&2
+    exit 1
+  fi
+  overlay="${CONFIG_DIR}/.internal-api.yaml"
+  tmp="${CONFIG_DIR}/.compose.yaml.new"
+  (
+    umask 077
+    printf 'services:\n'
+    for svc in "${api_svcs[@]}"; do
+      printf '  %s:\n    environment:\n' "${svc}"
+      printf '      INTERNAL_LISTEN_ADDR: ":8081"\n      INTERNAL_API_TOKEN: "%s"\n' "${token}"
+      printf '      INTERNAL_AUTH_REQUIRED: "true"\n      INTERNAL_ROUTES_ON_PUBLIC_PORT: "false"\n'
+    done
+    for svc in "${pg_svcs[@]}"; do
+      printf '  %s:\n    environment:\n' "${svc}"
+      printf '      DEEPLAKE_API_URL: http://deeplake-api:8081\n      DEEPLAKE_API_INTERNAL_TOKEN: "%s"\n' "${token}"
+    done
+  ) >"${overlay}"
+  if ! docker compose --project-name "$(basename "${CONFIG_DIR}")" \
+    -f "${CONFIG_DIR}/compose.yaml" -f "${overlay}" \
+    config --no-interpolate --no-path-resolution >"${tmp}"; then
+    echo "[ERROR] failed to merge the internal API settings, ${CONFIG_DIR}/compose.yaml is unchanged" 1>&2
+    rm -f "${overlay}" "${tmp}"
+    exit 1
+  fi
+  rm -f "${overlay}"
+  chmod 600 "${tmp}"
+  # caddy's config is a literal block in the file, so this one is a text edit
+  if ! grep -q '@internal path /internal' "${tmp}"; then
+    sed -i 's|^\([ \t]*\)reverse_proxy deeplake-api:8080$|\1@internal path /internal /internal/*\n\1respond @internal 404\n&|' "${tmp}"
+  fi
+  if ! docker compose -f "${tmp}" config --quiet; then
+    echo "[ERROR] the rewritten compose file did not validate, ${CONFIG_DIR}/compose.yaml is unchanged" 1>&2
+    rm -f "${tmp}"
+    exit 1
+  fi
+  if cmp -s "${tmp}" "${CONFIG_DIR}/compose.yaml"; then
+    rm -f "${tmp}"
+    echo "[INFO] the internal API port and token are already configured, nothing to do"
+    return 0
+  fi
+  mv "${tmp}" "${CONFIG_DIR}/compose.yaml"
+  echo "[INFO] internal API port and token written to ${CONFIG_DIR}/compose.yaml"
+  changed=("${api_svcs[@]}" "${pg_svcs[@]}" caddy)
+  for name in "${changed[@]}"; do
+    [ "${name}" == 'deeplake-setup' ] && continue
+    if [ -n "$(docker compose -f "${CONFIG_DIR}/compose.yaml" ps -q --status running "${name}" 2>/dev/null)" ]; then
+      running+=("${name}")
+    fi
+  done
+  if [ "${#running[@]}" -gt 0 ]; then
+    # the api and pg-deeplake have to switch together, calls between them fail
+    # until both run with the token. forced, so caddy reloads its config too
+    echo "[INFO] recreating ${running[*]}"
+    docker compose -f "${CONFIG_DIR}/compose.yaml" up -d --no-deps --force-recreate "${running[@]}"
+  else
+    echo "[INFO] the stack is not running, the change applies on the next ./dl-stack.sh start"
+  fi
+}
+
 check_services() {
   # every argument has to be a service of the rendered compose file, otherwise
   # docker compose fails half way through with a less helpful message
@@ -2187,6 +2286,9 @@ start() {
   # bring the model up to date before any service is (re)created
   if ! fga_model_current; then
     upgrade_fga
+  fi
+  if [ -z "$(compose_values INTERNAL_API_TOKEN)" ]; then
+    echo "[WARNING] ${CONFIG_DIR}/compose.yaml has no internal API token, run ./dl-stack.sh upgrade-internal-api (see the README)" 1>&2
   fi
   docker compose -f "${CONFIG_DIR}/compose.yaml" up -d "$@"
   # the realm import skips an existing realm, so realm settings added after
@@ -2752,7 +2854,7 @@ _dl_stack() {
   cmd="${COMP_WORDS[1]}"
   COMPREPLY=()
   if [ "${COMP_CWORD}" -eq 1 ]; then
-    mapfile -t COMPREPLY < <(compgen -W 'setup start stop restart status creds add-user scale set-tag upgrade-fga keycloak-reconcile destroy pull completion' -- "${cur}")
+    mapfile -t COMPREPLY < <(compgen -W 'setup start stop restart status creds add-user scale set-tag upgrade-fga upgrade-internal-api keycloak-reconcile destroy pull completion' -- "${cur}")
     return
   fi
   case "${cmd}" in
@@ -2825,6 +2927,7 @@ _dl_stack() {
     'scale:change how many deeplake-stateless nodes the stack runs'
     'set-tag:point a service at a different image tag'
     'upgrade-fga:write the shipped OpenFGA model and point the services at it'
+    'upgrade-internal-api:add the internal API port and token to an older stack'
     'keycloak-reconcile:apply the shipped realm settings to the running keycloak'
     'destroy:stop the stack and remove all docker volumes'
     'pull:pull the container images the stack runs'
@@ -2906,6 +3009,7 @@ start) start "${@:2}" ;;
 scale) scale "${2:-}" ;;
 set-tag) set_tag "${2:-}" "${3:-}" ;;
 upgrade-fga) upgrade_fga ;;
+upgrade-internal-api) upgrade_internal_api ;;
 keycloak-reconcile)
   check_prerequisites
   keycloak_reconcile

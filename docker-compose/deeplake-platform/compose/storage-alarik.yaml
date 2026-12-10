@@ -95,6 +95,8 @@ configs:
 
       api.${BASE_HOST} {
       	tls /certs/fullchain.pem /certs/privkey.pem
+      	@internal path /internal /internal/*
+      	respond @internal 404
       	reverse_proxy deeplake-api:8080
       }
 

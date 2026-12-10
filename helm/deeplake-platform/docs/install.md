@@ -183,7 +183,8 @@ kubectl -n $NS create secret generic deeplake-api-secrets \
   --from-literal=DB_PASSWORD='<control-plane db password>' \
   --from-literal=JWT_SECRET='<random 32+ bytes>' \
   --from-literal=CREDENTIALS_ENCRYPTION_KEY='<random 32 bytes, base64>' \
-  --from-literal=ORG_DB_ROLE_SECRET="$(openssl rand -hex 32)"
+  --from-literal=ORG_DB_ROLE_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=INTERNAL_API_TOKEN="$(openssl rand -hex 32)"
 
 kubectl -n $NS create secret generic deeplake-dlpg-superuser \
   --from-literal=password='<pg-deeplake superuser password>'
@@ -204,7 +205,7 @@ kubectl -n $NS create secret docker-registry regcred-quay \
 
 | Secret | Keys | Referenced by |
 |---|---|---|
-| `deeplake-api-secrets` | `DB_PASSWORD`, `JWT_SECRET`, `CREDENTIALS_ENCRYPTION_KEY`, `ORG_DB_ROLE_SECRET` | `global.secrets.api` |
+| `deeplake-api-secrets` | `DB_PASSWORD`, `JWT_SECRET`, `CREDENTIALS_ENCRYPTION_KEY`, `ORG_DB_ROLE_SECRET`, `INTERNAL_API_TOKEN` | `global.secrets.api` |
 | `deeplake-dlpg-superuser` | `password` | `global.secrets.dlpg` |
 | `deeplake-keycloak-admin` | `username`, `password` | `global.keycloak.adminSecret` |
 | `deeplake-fga-token` | `token` | `global.openfga.tokenSecret` |
@@ -221,6 +222,45 @@ whose deeplake-api requires it, or the new pods stay in
 kubectl -n $NS patch secret deeplake-api-secrets --type merge \
   -p "{\"stringData\":{\"ORG_DB_ROLE_SECRET\":\"$(openssl rand -hex 32)\"}}"
 ```
+
+### Internal API token
+
+`INTERNAL_API_TOKEN` must be at least 32 characters after trimming whitespace;
+deeplake-api, its worker and the migrations Job do not start with a shorter
+one. deeplake-api serves its internal API (used by pg-deeplake) on
+`global.internalApi.port` (8081), and pg-deeplake sends the token on every
+call. Defaults:
+
+| Value | Default | Effect |
+|---|---|---|
+| `global.internalApi.authRequired` | `true` | Token required. The API and pg-deeplake pods stay in `CreateContainerConfigError` without the key |
+| `global.internalApi.routesOnPublicPort` | `false` | Internal API served on port 8081 only, never on the HTTP port the ingress routes |
+| `global.internalApi.networkPolicy.enabled` | `true` | Port 8081 accepts pg-deeplake pods only |
+
+`helm install`/`upgrade` checks the key when it can read the Secret and fails
+if it is missing (with `authRequired`) or shorter than 32 characters.
+`helm template` cannot read it and skips the check.
+
+**Upgrading an install from before the internal API port:**
+
+1. Add the key:
+
+   ```bash
+   kubectl -n $NS patch secret deeplake-api-secrets --type merge \
+     -p "{\"stringData\":{\"INTERNAL_API_TOKEN\":\"$(openssl rand -hex 32)\"}}"
+   ```
+
+2. `helm upgrade` to this chart. The API exposes port 8081, and the pg-deeplake
+   pods are replaced with ones that call 8081 with the token. pg-deeplake pods
+   from the previous release call the HTTP port without a token, so their
+   requests to the API fail until they are replaced. To avoid that during the
+   rollout, upgrade first with `global.internalApi.authRequired=false` and
+   `global.internalApi.routesOnPublicPort=true`, wait for every pg-deeplake
+   pod to run the new release, then upgrade again with the defaults.
+
+**Rotating the token:** patch the key, then restart the API and pg-deeplake
+pods together (`kubectl rollout restart` on the api-server, pool and indexer
+Deployments). Calls fail briefly until both sides run with the new token.
 
 `deeplake-openfga-ids` is created for you by the bootstrap Job — do not create
 it by hand.
