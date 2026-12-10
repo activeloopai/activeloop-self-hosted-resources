@@ -7,16 +7,16 @@ image:
   pullPolicy: IfNotPresent
   # Tags are per-binary: the Dockerfile builds cmd/{server,worker,setup} and
   # publishes them as separate tags. All three MUST come from the same build.
-  serverTag: "server-v0.57.0-8988640"
-  workerTag: "worker-v0.57.0-8988640"
-  setupTag: "setup-v0.57.0-8988640"
+  serverTag: "server-v0.57.0-1ae226f"
+  workerTag: "worker-v0.57.0-1ae226f"
+  setupTag: "setup-v0.57.0-1ae226f"
   # Per-binary digests (sha256:...), set by the chart release workflow. When a
   # digest is set the image is pulled by digest and the matching tag above is
   # informational only. Air-gapped mirrors must preserve digests
   # (`skopeo copy --all --preserve-digests`), or clear these and pin tags.
-  serverDigest: "sha256:f2c2bedf47ba31ab8364611ed3cea02353fa85fcc1f9c2eade3166557982c312"
-  workerDigest: "sha256:a07bb6172282b7d86e379ca7311259986979a7ce17a702446e11252bbbfbfa50"
-  setupDigest: "sha256:05f7fa96132a8227e07c4c5c39bdf45601703eb9010436f097ef79f92fc246b8"
+  serverDigest: "sha256:a489bd141a9fba8b1d7f0da583d8ce67f39ae3fee39bcee7d7dc38e311bba9e7"
+  workerDigest: "sha256:3124ea69099c55c8197c8629b515ee71b4458b5fe0a4722182c4a4b77219c5ea"
+  setupDigest: "sha256:aa7de2e42077d20506c08192e0a4663d790b955476a9477b53530506f5630e9f"
 
 # -- Number of HTTP proxies in front of the API that append to X-Forwarded-For
 # (TRUSTED_PROXY_HOPS), used to find the client IP. Count layers on the request
