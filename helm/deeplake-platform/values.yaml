@@ -21,7 +21,7 @@ global:
   # resources in the parent chart and the subcharts (a subchart's .Chart.Version
   # is its own). Kept equal to Chart.yaml version by the release workflow; do not
   # override.
-  chartVersion: "0.2.2"
+  chartVersion: "0.3.0"
 
   # -- Registry for ALL images, including subcharts.
   imageRegistry: quay.io
