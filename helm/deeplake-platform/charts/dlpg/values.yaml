@@ -71,9 +71,9 @@ pool:
   image:
     registry: ""
     repository: activeloopai/pg-deeplake-stateless
-    tag: "18_4.7.6_d0ec725ba2a4af506f6aded4b664425adb273e18"
+    tag: "18_4.7.6_987843d850651af6754ec4274257f7de8f0d4642"
     # Same contract as proxy.image.digest. Also used by the indexer.
-    digest: "sha256:d87e4f57ba63dc30dce79aedf08a774f9030545fde144bbe9cab1c29dd500212"
+    digest: "sha256:6071603aaef194178b3b2287d7b530fe44c224ffda8f0dc03ce93dc421ea51ac"
     pullPolicy: IfNotPresent
 
   # emptyDir by design: durability comes from object storage, not the pod.
