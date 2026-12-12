@@ -68,6 +68,7 @@ exist before the release). `dl-fga-bootstrap` runs `post-install,pre-upgrade`.
 | `dlpg.pool.canary.enabled` | Deployment `dl-pool-canary` (Activeloop-internal) |
 | `dlpg.pgPilot.enabled` | Role/RoleBinding `pg-pilot` for in-place pod resize (K8s ≥ 1.33) |
 | `*.serviceMonitor` / `dlpg.metrics.podMonitor` | Prometheus Operator `ServiceMonitor` / `PodMonitor` |
+| `deeplake-api.quietProbes.token` | Secret `dl-api-quiet-probe`; kubelet probes and the API `ServiceMonitor` send the token, so their `/health`, `/ready`, `/metrics` requests are not written to the API audit/access logs (16+ chars, e.g. `openssl rand -hex 24`) |
 
 ### Not managed by the chart
 

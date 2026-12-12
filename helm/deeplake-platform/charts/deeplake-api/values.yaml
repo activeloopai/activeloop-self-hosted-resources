@@ -80,6 +80,16 @@ podUptimeRbac:
 serviceMonitor:
   enabled: false
 
+# -- Log filter for kubelet probes and metrics scrapes. When set, the chart
+# stores it in a Secret, passes it to the API (AUDIT_QUIET_PROBE_TOKEN), sends
+# it from the liveness/readiness probes and the ServiceMonitor, and those
+# requests are no longer written to the audit log, access log or traces.
+# Requests to /health, /ready and /metrics without it stay logged. 16+ chars,
+# e.g. `openssl rand -hex 24`. Not a credential: it only hides those three
+# read-only paths, and it is visible in the pod spec. Empty: all logged.
+quietProbes:
+  token: ""
+
 # --- Feature toggles -------------------------------------------------------
 features:
   billing:

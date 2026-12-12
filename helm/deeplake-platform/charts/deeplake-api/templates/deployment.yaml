@@ -68,6 +68,11 @@ spec:
             httpGet:
               path: /health
               port: http
+              {{- with $v.quietProbes.token }}
+              httpHeaders:
+                - name: X-Deeplake-Probe
+                  value: {{ . | quote }}
+              {{- end }}
             initialDelaySeconds: 30
             periodSeconds: 20
             timeoutSeconds: 3
@@ -76,6 +81,11 @@ spec:
             httpGet:
               path: /ready
               port: http
+              {{- with $v.quietProbes.token }}
+              httpHeaders:
+                - name: X-Deeplake-Probe
+                  value: {{ . | quote }}
+              {{- end }}
             initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 3

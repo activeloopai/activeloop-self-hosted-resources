@@ -38,4 +38,11 @@ spec:
     - port: http
       path: /metrics
       interval: 30s
+      {{- if $v.quietProbes.token }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ include "deeplake-api.quietProbeSecret" . }}
+          key: token
+      {{- end }}
 {{- end }}

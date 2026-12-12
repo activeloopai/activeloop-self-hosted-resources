@@ -11,6 +11,13 @@
   value: {{ $v.logLevel | quote }}
 - name: LOG_FORMAT
   value: {{ $v.logFormat | quote }}
+{{- with $v.quietProbes.token }}
+- name: AUDIT_QUIET_PROBE_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "deeplake-api.quietProbeSecret" $ }}
+      key: token
+{{- end }}
 
 # --- Control-plane database ---
 - name: DB_HOST
@@ -206,4 +213,12 @@
 {{- else -}}
 1
 {{- end -}}
+{{- end -}}
+
+{{/* Secret holding quietProbes.token; fails on a token under 16 chars. */}}
+{{- define "deeplake-api.quietProbeSecret" -}}
+{{- if lt (len .Values.quietProbes.token) 16 -}}
+{{- fail "deeplake-api.quietProbes.token must be at least 16 characters" -}}
+{{- end -}}
+{{- include "deeplake.componentName" (dict "ctx" . "component" "api-quiet-probe") -}}
 {{- end -}}
