@@ -1,7 +1,7 @@
 enabled: true
 
-# pg-proxy: claims a pool pod per org. SDK clients and deeplake-api connect
-# here, never to a pool pod directly.
+# pg-proxy: claims a pool pod per org. deeplake-api connects here, never to a
+# pool pod directly.
 proxy:
   replicaCount: 2
   image:
@@ -18,9 +18,9 @@ proxy:
   # active-active runs every replica as a router with per-org claim Leases.
   mode: active-active
 
-  # SDK clients connect to postgres over the wire protocol, so reaching them
-  # from outside the cluster needs an L4 address, not the shared Ingress.
-  # Set global.dlpgExternalHost to the address clients should be handed.
+  # Keep this ClusterIP. Direct database access from outside the cluster is
+  # not offered: connections that bypass deeplake-api are not attributable to
+  # a user and never reach its audit log.
   service:
     type: ClusterIP
     annotations: {}
