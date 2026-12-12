@@ -14,6 +14,11 @@ spec:
       port: {{ .Values.global.api.servicePort }}
       targetPort: http
       protocol: TCP
+    # pg-deeplake only; not routed by the ingress.
+    - name: internal
+      port: {{ include "deeplake.internalApiPort" . }}
+      targetPort: internal
+      protocol: TCP
   selector:
     {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "api-server") | nindent 4 }}
 {{- if $v.serviceMonitor.enabled }}

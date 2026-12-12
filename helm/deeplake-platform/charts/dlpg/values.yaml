@@ -7,16 +7,25 @@ proxy:
   image:
     registry: ""
     repository: activeloopai/pg-proxy
-    tag: 0b94311d8dfc28995e293adbccd527026952882d
+    tag: "9b1ed4cb50649c0e3e240ac29af3d053bf248fc2"
     # Digest (sha256:...), set by the chart release workflow. When set, the
     # image is pulled by digest and `tag` is informational only. Air-gapped
     # mirrors must preserve digests (`skopeo copy --all --preserve-digests`),
     # or clear this and pin a tag.
-    digest: "sha256:f3ab8601fb88447b6a7ec3de801a5aef7746dc02564b2ce56985998b432c3193"
+    digest: "sha256:c9cfa4b215e9204daed268c39f39de581368ba4fdb59ed17c694fcada948f150"
     pullPolicy: IfNotPresent
 
   # active-active runs every replica as a router with per-org claim Leases.
   mode: active-active
+
+  # Extra env for the proxy container, e.g. RELAY_IDLE_TIMEOUT (default 5m)
+  # when deeplake-api keeps warm connections (ORG_POOL_WARM_DATABASES).
+  extraEnv: []
+
+  # Replaces the default /healthz liveness probe when set. /healthz reports
+  # "stuck" after 5m without a new connection while relays are active, which
+  # restarts the proxy under a warm connection pool.
+  livenessProbe: {}
 
   # Keep this ClusterIP. Direct database access from outside the cluster is
   # not offered: connections that bypass deeplake-api are not attributable to
@@ -62,9 +71,9 @@ pool:
   image:
     registry: ""
     repository: activeloopai/pg-deeplake-stateless
-    tag: 18_4.7.5_a369c290a9ee717869e9310f1bd992eb4281d15b
+    tag: "18_4.7.7_9b1ed4cb50649c0e3e240ac29af3d053bf248fc2"
     # Same contract as proxy.image.digest. Also used by the indexer.
-    digest: "sha256:6ffe5543866cbb0ef9f318fbb98007177fe99d9019286fe5539c04ee5acf82f9"
+    digest: "sha256:bdf784cd4cfb3fa9565d9b052815a908b87929a60770e1ad0864bdece704fbfe"
     pullPolicy: IfNotPresent
 
   # emptyDir by design: durability comes from object storage, not the pod.

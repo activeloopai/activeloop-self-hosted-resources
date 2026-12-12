@@ -1,0 +1,36 @@
+{{- if .Values.global.internalApi.networkPolicy.enabled }}
+{{- /*
+The internal API port accepts pg-deeplake pods only. The HTTP port stays open
+to every source (ingress controller, in-cluster callers, metrics scraping).
+*/ -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "deeplake.componentName" (dict "ctx" . "component" "api-server") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "deeplake.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api-server
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "deeplake.selectorLabels" (dict "ctx" . "component" "api-server") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: deeplake
+              app.kubernetes.io/instance: {{ .Release.Name }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [pool, pool-canary, indexer]
+      ports:
+        - port: internal
+          protocol: TCP
+{{- end }}

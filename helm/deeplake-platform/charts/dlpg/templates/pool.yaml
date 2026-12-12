@@ -108,7 +108,9 @@ spec:
               value: {{ $v.pool.maxConnections | quote }}
             # Drives the storage/creds resolvers. Empty falls back to DEEPLAKE_ROOT_PATH.
             - name: DEEPLAKE_API_URL
-              value: {{ printf "http://%s.%s.svc.cluster.local:%v" (include "deeplake.componentName" (dict "ctx" $ "component" "api-server")) $.Release.Namespace $.Values.global.api.servicePort | quote }}
+              value: {{ include "deeplake.internalApiUrl" $ | quote }}
+            - name: DEEPLAKE_API_INTERNAL_TOKEN
+              {{- include "deeplake.internalApiTokenRef" $ | nindent 14 }}
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
