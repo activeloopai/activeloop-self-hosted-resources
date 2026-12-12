@@ -47,12 +47,6 @@
       key: ORG_DB_ROLE_SECRET
 - name: SHARED_DLPG_SSLMODE
   value: {{ ternary "require" "disable" $g.dlpg.tls.enabled | quote }}
-{{- if $g.dlpgExternalHost }}
-# Address SDK clients get back from /db-credentials. Must be resolvable from
-# outside the cluster; the in-cluster service DNS above is not.
-- name: SHARED_DLPG_EXTERNAL_HOST
-  value: {{ $g.dlpgExternalHost | quote }}
-{{- end }}
 
 # --- Object storage ---
 - name: DEEPLAKE_ROOT_PATH

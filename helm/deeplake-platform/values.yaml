@@ -187,16 +187,13 @@ global:
       enabled: true
 
   # -- pg-deeplake wire TLS. Off by default because it needs a certificate;
-  # while off, SDK clients are told sslmode=disable, because pg-proxy genuinely
-  # does not offer SSL and telling them otherwise breaks every connection.
+  # while off, deeplake-api connects with sslmode=disable, because pg-proxy
+  # genuinely does not offer SSL and requiring it breaks every connection.
   # Turn this on for production.
   dlpg:
     tls:
       enabled: false
       secretName: ""
-
-  # -- Address SDK clients get from /db-credentials. Must resolve for them.
-  dlpgExternalHost: ""
 
   # -- OpenFGA. REQUIRED: deeplake-api will not serve without it. Either enable
   # the bundled one below, or point `url` at your own. Tuning lives in the
