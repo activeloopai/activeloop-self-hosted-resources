@@ -7,12 +7,12 @@ proxy:
   image:
     registry: ""
     repository: activeloopai/pg-proxy
-    tag: "9b1ed4cb50649c0e3e240ac29af3d053bf248fc2"
+    tag: "179c173389deea63a307edd670191111e34c445d"
     # Digest (sha256:...), set by the chart release workflow. When set, the
     # image is pulled by digest and `tag` is informational only. Air-gapped
     # mirrors must preserve digests (`skopeo copy --all --preserve-digests`),
     # or clear this and pin a tag.
-    digest: "sha256:c9cfa4b215e9204daed268c39f39de581368ba4fdb59ed17c694fcada948f150"
+    digest: "sha256:1c11ef19ae3d69e0e47b7ad41b7c7e30fa026f7e9d4915a69aafcba021623759"
     pullPolicy: IfNotPresent
 
   # active-active runs every replica as a router with per-org claim Leases.
@@ -71,9 +71,9 @@ pool:
   image:
     registry: ""
     repository: activeloopai/pg-deeplake-stateless
-    tag: "18_4.7.7_9b1ed4cb50649c0e3e240ac29af3d053bf248fc2"
+    tag: "18_4.7.7_110008155422f671f2be5d0b27338037e0843389"
     # Same contract as proxy.image.digest. Also used by the indexer.
-    digest: "sha256:bdf784cd4cfb3fa9565d9b052815a908b87929a60770e1ad0864bdece704fbfe"
+    digest: "sha256:7b3f99297a504db9798bbc919ddb54044ae77328b5c74d9cd1891adf2d4a1b8a"
     pullPolicy: IfNotPresent
 
   # emptyDir by design: durability comes from object storage, not the pod.

@@ -174,7 +174,7 @@ prerequisites are in place:
 
 ```bash
 helm install deeplake oci://quay.io/activeloopai/charts/deeplake-platform \
-  --version 0.3.4 \
+  --version 0.3.5 \
   --namespace deeplake --create-namespace \
   -f values-azure.yaml \
   -f my-values.yaml
